@@ -750,18 +750,51 @@ function check6OpenSourceCompliance(repoRoot) {
 function check7ReleaseZips(repoRoot) {
   const openZip = path.join(repoRoot, "dist", "soloOS-v1.1.zip");
   const studentZip = path.join(repoRoot, "dist", "soloOS-v1.1-student.zip");
+  const baselineFile = path.join(repoRoot, "99_系统", "同步工具", "release-clean-baselines.json");
 
   const pyCode = `
-import json, re, sys, zipfile, yaml
+import hashlib, json, re, sys, zipfile, yaml
 from pathlib import Path
 ${PY_UNIQUE_YAML_LOADER}
 
 cfg = json.load(sys.stdin)
+repo_root = Path(cfg["repoRoot"])
 errs = []
 summary = []
 
+REQUIRED_BASELINES = [
+    "00_关于我/关于我.md",
+    "00_关于我/协作偏好.md",
+    "00_关于我/已启用扩展包.md",
+    "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md",
+]
+
+# 校验仓库内 release-clean-baselines.json 与 4 份基线文件逐字节一致
+baseline_path = Path(cfg["baselineFile"])
+if not baseline_path.is_file():
+    errs.append("缺少基线清单 99_系统/同步工具/release-clean-baselines.json")
+else:
+    try:
+        bdoc = json.loads(baseline_path.read_text(encoding="utf-8"))
+        bmap = bdoc.get("baselines") if isinstance(bdoc, dict) else None
+        if not isinstance(bmap, dict) or set(bmap.keys()) != set(REQUIRED_BASELINES):
+            errs.append("release-clean-baselines.json 未精确包含 4 份基线文件指纹")
+        else:
+            for rel in REQUIRED_BASELINES:
+                fp = repo_root / rel
+                if not fp.is_file():
+                    errs.append(f"基线校验缺少文件 {rel}")
+                    continue
+                norm = fp.read_bytes().decode("utf-8-sig").replace("\\r\\n", "\\n").replace("\\r", "\\n").encode("utf-8")
+                actual_sha = hashlib.sha256(norm).hexdigest()
+                if actual_sha != bmap[rel]:
+                    errs.append(f"基线指纹失配：{rel} 与 release-clean-baselines.json 不一致")
+    except Exception as exc:
+        errs.append(f"release-clean-baselines.json 解析失败：{exc}")
+
 TEXT_EXTS = {".md", ".mdc", ".base", ".txt", ".json", ".toml", ".mjs", ".js", ".py", ".yml", ".yaml", ".gitignore"}
-CONCRETE_REF_EXTS = (".md", ".mjs", ".py", ".json", ".base", ".toml", ".txt")
+CONCRETE_FILE_EXTS = (".md", ".mjs", ".py", ".json", ".base", ".toml", ".txt")
+RUNTIME_SKIP_PREFIXES = ("99_系统/初始备份/", "99_系统/课程预装/")
 CLEAN_ONLY_GITKEEP_DIRS = [
     "soloOS/01_随手记/",
     "soloOS/02_每日记录/",
@@ -779,6 +812,7 @@ STUDENT_FORBIDDEN_PREFIXES = [
     "soloOS/GEMINI.md",
     "soloOS/99_系统/同步工具/build-release-zip.py",
     "soloOS/99_系统/同步工具/verify-soloos.mjs",
+    "soloOS/99_系统/同步工具/release-clean-baselines.json",
 ]
 OPEN_REQUIRED_PREFIXES = [
     "soloOS/.claude/skills/",
@@ -795,6 +829,7 @@ OPEN_REQUIRED_PREFIXES = [
     "soloOS/99_系统/同步工具/sync-agents.mjs",
     "soloOS/99_系统/同步工具/build-release-zip.py",
     "soloOS/99_系统/同步工具/verify-soloos.mjs",
+    "soloOS/99_系统/同步工具/release-clean-baselines.json",
 ]
 STUDENT_REQUIRED_PREFIXES = [
     "soloOS/00_先点我开始.md",
@@ -813,7 +848,16 @@ COMMON_REQUIRED_LICENSES = [
     "soloOS/99_系统/第三方许可/obsidian-skills-LICENSE.txt",
 ]
 
-ref_pattern = re.compile(r'99_系统/[^\\s\\x60"\\x27()（）\\[\\]，。；：、]+')
+ref_pattern = re.compile(r'99_系统/[^\\s\\x60"\\x27()（）\\[\\]，。；：、|]+')
+
+def in_ref_scan_scope(fn):
+    return (
+        fn in {"soloOS/00_先点我开始.md", "soloOS/AGENTS.md", "soloOS/CODEBUDDY.md"}
+        or (fn.startswith("soloOS/00_关于我/") and fn.endswith(".md"))
+        or (fn.startswith("soloOS/.agents/skills/") and fn.endswith("/SKILL.md"))
+        or (fn.startswith("soloOS/99_系统/对话版快捷包/") and fn.endswith(".md"))
+        or (fn.startswith("soloOS/99_系统/扩展包/") and fn.endswith(".md") and fn.count("/") == 3)
+    )
 
 for spec in cfg["zips"]:
     label = spec["label"]
@@ -886,25 +930,32 @@ for spec in cfg["zips"]:
                 if bad_examples:
                     errs.append(f"{label}：{clean_dir} 混入非 .gitkeep 文件：{', '.join(bad_examples)}")
 
-            # 校验包内 AGENTS.md、CODEBUDDY.md、00_先点我开始.md、.agents/skills/*/SKILL.md 显式引用的 99_系统/... 文件均在包内真实存在
+            # 全范围扫描包内 99_系统/... 文件路径与目录路径（含以 / 结尾的目录引用）
             ref_checked_count = 0
             for fn in sorted(names):
-                if not (
-                    fn in {"soloOS/AGENTS.md", "soloOS/CODEBUDDY.md", "soloOS/00_先点我开始.md"}
-                    or (fn.startswith("soloOS/.agents/skills/") and fn.endswith("/SKILL.md"))
-                ):
+                if not in_ref_scan_scope(fn):
                     continue
                 content = zf.read(fn).decode("utf-8")
                 for m in ref_pattern.finditer(content):
                     ref = m.group(0).rstrip(".,;:")
                     if any(tok in ref for tok in ("<", ">", "YYYY", "xxx", "*")):
                         continue
-                    if not ref.endswith(CONCRETE_REF_EXTS):
+                    if any(ref == p or ref.startswith(p) or (ref + "/") == p for p in RUNTIME_SKIP_PREFIXES):
                         continue
                     ref_checked_count += 1
-                    target_arc = f"soloOS/{ref}"
-                    if target_arc not in name_set:
-                        errs.append(f"{label}：{fn} 引用了包内不存在的文件路径 {ref}")
+                    if ref.endswith("/"):
+                        dir_pref = f"soloOS/{ref}"
+                        if not any(n.startswith(dir_pref) for n in names):
+                            errs.append(f"{label}：{fn} 引用了包内不存在的目录路径 {ref}")
+                    elif ref.endswith(CONCRETE_FILE_EXTS):
+                        target_arc = f"soloOS/{ref}"
+                        if target_arc not in name_set:
+                            errs.append(f"{label}：{fn} 引用了包内不存在的文件路径 {ref}")
+                    else:
+                        target_arc = f"soloOS/{ref}"
+                        dir_pref = f"soloOS/{ref}/"
+                        if target_arc not in name_set and not any(n.startswith(dir_pref) for n in names):
+                            errs.append(f"{label}：{fn} 引用了包内不存在的路径 {ref}")
 
             if mode == "open":
                 for pref in OPEN_REQUIRED_PREFIXES:
@@ -918,14 +969,21 @@ for spec in cfg["zips"]:
                     leaked = [n for n in names if n == forb or n.startswith(forb)]
                     if leaked:
                         errs.append(f"{label}：学员版未隐藏开发工具噪音：{leaked[0]}")
-                # 校验学员包托管清单 mirrors 为精确 2 镜像子集
+                # 校验学员包已启用扩展包页不包含缺失的课程扩展包模板行
+                reg_arc = "soloOS/00_关于我/已启用扩展包.md"
+                if reg_arc in name_set:
+                    reg_content = zf.read(reg_arc).decode("utf-8")
+                    if "课程扩展包模板" in reg_content:
+                        errs.append(f"{label}：{reg_arc} 仍残留包内不存在的「课程扩展包模板」行")
+                    if "99_系统/扩展包/每日资讯抓取/" not in reg_content:
+                        errs.append(f"{label}：{reg_arc} 缺少内置扩展包 99_系统/扩展包/每日资讯抓取/")
                 m_arc = "soloOS/.agents/skills/.soloos-managed.json"
                 if m_arc in name_set:
                     m_obj = json.loads(zf.read(m_arc).decode("utf-8"))
                     if m_obj.get("mirrors") != [".codebuddy/skills", ".workbuddy/skills"]:
                         errs.append(f"{label}：学员包 mirrors 不是精确双目录子集（实际：{m_obj.get('mirrors')}）")
 
-            summary.append(f"{label}（{len(infos)} 文件 / {zip_path.stat().st_size:,} 字节 / 校验引用 {ref_checked_count} 处）")
+            summary.append(f"{label}（{len(infos)} 文件 / {zip_path.stat().st_size:,} 字节 / 校验文件与目录引用 {ref_checked_count} 处）")
     except Exception as exc:
         errs.append(f"{label}：解包校验异常：{exc}")
 
@@ -933,6 +991,8 @@ print(json.dumps({"errors": errs, "summary": summary}, ensure_ascii=False))
 `;
 
   const pyRes = runPythonJson(pyCode, {
+    repoRoot,
+    baselineFile,
     zips: [
       { label: "dist/soloOS-v1.1.zip", path: openZip, mode: "open" },
       { label: "dist/soloOS-v1.1-student.zip", path: studentZip, mode: "student" },
@@ -944,7 +1004,7 @@ print(json.dumps({"errors": errs, "summary": summary}, ensure_ascii=False))
   }
   return {
     ok: true,
-    detail: `实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、UTF-8 标志完备、uninitialized、无假示例、包内引用路径 100% 存在）`,
+    detail: `基线指纹 4/4 一致 ＋ 实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、UTF-8 标志完备、uninitialized、无假示例、包内文件与目录引用 100% 存在）`,
   };
 }
 

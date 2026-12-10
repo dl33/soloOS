@@ -141,11 +141,20 @@ OPEN_SYNC_TOOL_FILES = [
     "99_系统/同步工具/sync-agents.mjs",
     "99_系统/同步工具/build-release-zip.py",
     "99_系统/同步工具/verify-soloos.mjs",
+    "99_系统/同步工具/release-clean-baselines.json",
 ]
 
 STUDENT_SYNC_TOOL_FILES = [
     "99_系统/同步工具/sync-agents.mjs",
 ]
+
+BASELINE_MANIFEST_REL = "99_系统/同步工具/release-clean-baselines.json"
+REQUIRED_BASELINE_FILES = (
+    "00_关于我/关于我.md",
+    "00_关于我/协作偏好.md",
+    "00_关于我/已启用扩展包.md",
+    "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md",
+)
 
 THIRD_PARTY_LICENSE_FILES = [
     "99_系统/第三方许可/NOTICE.md",
@@ -329,11 +338,32 @@ def read_normalized_bytes(abs_path: Path, rel_posix: str) -> bytes:
 
 
 def verify_clean_release_state(repo_root: Path) -> None:
+    # 0. 加载并校验 4 份未初始化基线 SHA-256 清单
+    baseline_path = assert_no_symlink_chain(repo_root, BASELINE_MANIFEST_REL)
+    try:
+        baseline_doc = json.loads(
+            read_normalized_bytes(baseline_path, BASELINE_MANIFEST_REL).decode("utf-8")
+        )
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"防隐私安全门中止：{BASELINE_MANIFEST_REL} JSON 损坏：{exc}") from exc
+
+    baselines = baseline_doc.get("baselines") if isinstance(baseline_doc, dict) else None
+    if not isinstance(baselines, dict) or set(baselines.keys()) != set(REQUIRED_BASELINE_FILES):
+        raise RuntimeError(
+            f"防隐私安全门中止：{BASELINE_MANIFEST_REL} 必须精确包含 4 份未初始化基线文件指纹"
+        )
+
+    raw_bytes_map: dict[str, bytes] = {}
+    for rel in REQUIRED_BASELINE_FILES:
+        expected_sha = baselines.get(rel)
+        if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            raise RuntimeError(f"防隐私安全门中止：{BASELINE_MANIFEST_REL} 中 {rel} 的 SHA-256 格式非法")
+        norm_bytes = read_normalized_bytes(assert_no_symlink_chain(repo_root, rel), rel)
+        raw_bytes_map[rel] = norm_bytes
+
     # 1. 校验 00_关于我/关于我.md（UniqueKeyLoader 防重复 status + 占位正文校验）
     profile_rel = "00_关于我/关于我.md"
-    profile_text = read_normalized_bytes(
-        assert_no_symlink_chain(repo_root, profile_rel), profile_rel
-    ).decode("utf-8")
+    profile_text = raw_bytes_map[profile_rel].decode("utf-8")
     profile_fm, profile_body = parse_frontmatter_unique(profile_text, profile_rel)
     status = profile_fm.get("status")
     if status != "uninitialized":
@@ -349,9 +379,7 @@ def verify_clean_release_state(repo_root: Path) -> None:
 
     # 2. 校验 00_关于我/协作偏好.md（UniqueKeyLoader + 默认占位校验）
     pref_rel = "00_关于我/协作偏好.md"
-    pref_text = read_normalized_bytes(
-        assert_no_symlink_chain(repo_root, pref_rel), pref_rel
-    ).decode("utf-8")
+    pref_text = raw_bytes_map[pref_rel].decode("utf-8")
     pref_fm, pref_body = parse_frontmatter_unique(pref_text, pref_rel)
     if pref_fm.get("type") != "preference":
         raise RuntimeError(f"防隐私安全门中止：{pref_rel} frontmatter type 必须为 preference")
@@ -365,9 +393,7 @@ def verify_clean_release_state(repo_root: Path) -> None:
 
     # 3. 校验 00_关于我/已启用扩展包.md（「当前已启用」表格仍为未启用占位行）
     reg_rel = "00_关于我/已启用扩展包.md"
-    reg_text = read_normalized_bytes(
-        assert_no_symlink_chain(repo_root, reg_rel), reg_rel
-    ).decode("utf-8")
+    reg_text = raw_bytes_map[reg_rel].decode("utf-8")
     reg_fm, reg_body = parse_frontmatter_unique(reg_text, reg_rel)
     if reg_fm.get("type") != "registry":
         raise RuntimeError(f"防隐私安全门中止：{reg_rel} frontmatter type 必须为 registry")
@@ -389,9 +415,7 @@ def verify_clean_release_state(repo_root: Path) -> None:
 
     # 4. 校验 99_系统/对话版快捷包/豆包与网页大模型快捷卡.md 顶部状态接力卡仍为未初始化占位态
     doubao_rel = "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md"
-    doubao_text = read_normalized_bytes(
-        assert_no_symlink_chain(repo_root, doubao_rel), doubao_rel
-    ).decode("utf-8")
+    doubao_text = raw_bytes_map[doubao_rel].decode("utf-8")
     card_match = re.search(
         r"## 我的状态接力卡[^\n]*\n+```[^\n]*\n([\s\S]*?)\n```", doubao_text
     )
@@ -405,6 +429,17 @@ def verify_clean_release_state(repo_root: Path) -> None:
                 "疑似已被写入个人信息，拒绝打包！"
             )
     scan_privacy_residual(doubao_text, doubao_rel)
+
+    # 5. 逐字节 SHA-256 基线硬比对：4 份个人区任何 1 字节微改或末尾备注追加均直接中止
+    for rel in REQUIRED_BASELINE_FILES:
+        actual_sha = hashlib.sha256(raw_bytes_map[rel]).hexdigest()
+        expected_sha = baselines[rel]
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"防隐私安全门中止：{rel} 与干净未初始化基线 SHA-256 不一致"
+                f"（期望 {expected_sha[:12]}…，实际 {actual_sha[:12]}…），"
+                "疑似写入了个人备注或局部改写，拒绝打包！"
+            )
 
 
 def load_managed_manifest(repo_root: Path) -> dict:
@@ -612,6 +647,24 @@ def collect_entries_for_mode(
     # 3. 干净开箱目录（00_关于我 + 空目录 .gitkeep + 2 张内置实用知识卡）
     for rel in PROFILE_FILES:
         add_repo_file(entries, repo_root, rel)
+
+    # 学员包内 00_关于我/已启用扩展包.md 移除未随包分发的「课程扩展包模板」行并调整区块标题
+    if mode == "student":
+        reg_rel = "00_关于我/已启用扩展包.md"
+        reg_lines = entries[reg_rel].decode("utf-8").splitlines()
+        filtered_lines = []
+        for line in reg_lines:
+            if "课程扩展包模板" in line:
+                continue
+            if line == "## 仓库内置扩展包与脚手架（位于 `99_系统/扩展包/`）":
+                filtered_lines.append("## 内置可选扩展包（位于 `99_系统/扩展包/`）")
+            else:
+                filtered_lines.append(line)
+        student_reg = "\n".join(filtered_lines) + "\n"
+        if "课程扩展包模板" in student_reg or "99_系统/扩展包/每日资讯抓取/" not in student_reg:
+            raise RuntimeError("学员包 00_关于我/已启用扩展包.md 裁剪校验失败")
+        entries[reg_rel] = student_reg.encode("utf-8")
+
     for empty_dir in CLEAN_GITKEEP_DIRS:
         gitkeep_rel = f"{empty_dir}/.gitkeep"
         assert_safe_arcname(gitkeep_rel)

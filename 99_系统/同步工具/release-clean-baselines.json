@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "description": "soloOS V1.1 发布前 4 份未初始化基线文件的规范化内容（UTF-8 无 BOM、LF）SHA-256 指纹，用于阻止任何个人化残留或局部微改混入发布包。",
+  "baselines": {
+    "00_关于我/关于我.md": "b9e6720ff5cf788c7bc1069d5e8d0c599aa8dac4c812a5eacd60d3992be532b6",
+    "00_关于我/协作偏好.md": "c643fe5cd3098a5ea16a19aa63fd6cdd25fe2df0153b6eb41a7d33d342cd2dcc",
+    "00_关于我/已启用扩展包.md": "3b79eb63fae0baf2578d8918e17980ae727973cdfa9a55280418d291d485be7d",
+    "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md": "4ea446d0bcf927a02359c9d66233dbcf7294625941e3e3f85c2be950f761696b"
+  }
+}

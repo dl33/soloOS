@@ -88,12 +88,35 @@ function sha256File(filePath) {
   return sha256Buffer(fs.readFileSync(filePath));
 }
 
-function formatTimestamp(date = new Date()) {
-  const pad = (n) => String(n).padStart(2, "0");
+function formatTimestampMs(date = new Date()) {
+  const pad = (n, len = 2) => String(n).padStart(len, "0");
   return (
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-` +
-    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+    `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}-` +
+    `${pad(date.getMilliseconds(), 3)}`
   );
+}
+
+function allocateUniqueSnapshotDir(repoRoot) {
+  const backupParent = path.join(repoRoot, "99_系统", "初始备份");
+  fs.mkdirSync(backupParent, { recursive: true });
+  const baseName = `${formatTimestampMs()}-sync`;
+
+  for (let seq = 1; seq <= 1000; seq += 1) {
+    const dirName = seq === 1 ? baseName : `${baseName}-${seq}`;
+    const candidate = path.join(backupParent, dirName);
+    try {
+      // 原子独占创建叶目录（不传 recursive: true），杜绝同秒/同毫秒连跑覆盖旧快照
+      fs.mkdirSync(candidate);
+      return candidate;
+    } catch (err) {
+      if (err && err.code === "EEXIST") {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("无法分配唯一快照目录：同毫秒快照冲突次数超过上限");
 }
 
 function assertContainedPath(rootDir, candidatePath, label) {
@@ -410,13 +433,7 @@ function restoreDirContentsSmart(repoRoot, dirPath, snapshot) {
 }
 
 function writeDiskSnapshot(repoRoot, manifestPath, activeMirrors, managedNames) {
-  const backupRoot = path.join(
-    repoRoot,
-    "99_系统",
-    "初始备份",
-    `${formatTimestamp()}-sync`
-  );
-  fs.mkdirSync(backupRoot, { recursive: true });
+  const backupRoot = allocateUniqueSnapshotDir(repoRoot);
 
   if (fs.existsSync(manifestPath)) {
     const dst = path.join(backupRoot, ".agents", "skills", MANIFEST_FILENAME);
