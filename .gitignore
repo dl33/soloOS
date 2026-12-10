@@ -19,3 +19,7 @@ node_modules/
 .obsidian/workspace.json
 .obsidian/workspace-mobile.json
 .obsidian/cache
+
+# WorkBuddy / CodeBuddy 自动生成的本地记忆目录（日常记录统一写入 02_每日记录/，避免误提交私档）
+.workbuddy/memory/
+.codebuddy/memory/

@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * verify-soloos.mjs — soloOS V1.1 自动化真解析体检脚本（8 项实检，拒绝假绿）
+ * verify-soloos.mjs — soloOS V1.1 维护者发版前自动化真解析体检脚本（8 项实检，拒绝假绿）
+ *
+ * 说明：仅限维护者在发版前使用（需要 Python 3 与 PyYAML 模块）；普通用户首次下载、配置和日常使用切勿运行。
  *
  * 检查项（任一项失败即返回非零退出码）：
  *   1. 全仓零软链接检查；
- *   2. 6 个工具镜像目录与 `.agents/skills/` 托管清单逐字节一致（含 `.codebuddy/skills` 与 `.gemini/commands/*.toml`）；
+ *   2. `.gitattributes`（含 `eol=lf`）、无异常 CRLF/BOM 及 6 个工具镜像目录与 `.agents/skills/` 托管清单逐字节一致（含 `.codebuddy/skills` 与 `.gemini/commands/*.toml`）；
  *   3. 真实 YAML 解析校验（python3 + PyYAML UniqueKeyLoader 严格拒绝重复键，模板替换占位符后真解析，且闭合 --- 后无空行）；
  *   4. 真实 `.base` 语法与严格字段类型校验（UniqueKeyLoader 真解析 3 个看板，强校验 filters/formulas/properties/views 类型与合法视图集合、排除模板与示例参考、安全判空、待归档视图、无旧目录残留与 mcp 硬编码）；
  *   5. 内部 `[[双链]]` 完整性检查（覆盖 00_关于我/ ～ 06_复盘与分析/ 及 99_系统/示例参考/，0 断链）；
@@ -160,6 +162,59 @@ function sha256Buffer(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+function hasUtf8Bom(buf) {
+  return buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+}
+
+function hasCrlf(buf) {
+  return buf.includes(Buffer.from("\r\n"));
+}
+
+function isLikelyTextFile(filePath, buf) {
+  const ext = path.extname(filePath).toLowerCase();
+  const base = path.basename(filePath);
+  const textExts = new Set([
+    ".md",
+    ".mdc",
+    ".base",
+    ".json",
+    ".toml",
+    ".mjs",
+    ".js",
+    ".py",
+    ".txt",
+    ".yml",
+    ".yaml",
+  ]);
+  if (textExts.has(ext) || base === "LICENSE" || base === ".gitignore" || base === ".gitattributes") {
+    return true;
+  }
+  return !buf.includes(0);
+}
+
+function ensurePythonWithPyYaml() {
+  const probeCode = [
+    "import sys",
+    "try:",
+    "    import yaml",
+    "    _ = (yaml.SafeLoader, yaml.load, yaml.resolver.BaseResolver, yaml.constructor.ConstructorError)",
+    "except Exception:",
+    "    sys.exit(42)",
+  ].join("\n");
+
+  const res = spawnSync("python3", ["-c", probeCode], {
+    encoding: "utf8",
+  });
+
+  if (res.error || res.status !== 0) {
+    console.error(
+      "提示：`verify-soloos.mjs` 是维护者发版体检脚本，需要 Python `PyYAML` 模块，普通用户日常使用完全不需要运行或安装。"
+    );
+    console.error("维护者请执行 `pip install pyyaml` 后再运行。");
+    process.exit(1);
+  }
+}
+
 function runPythonJson(pythonCode, payloadObj) {
   const res = spawnSync("python3", ["-c", pythonCode], {
     input: JSON.stringify(payloadObj),
@@ -232,6 +287,24 @@ function check1ZeroSymlinks(tree) {
 }
 
 function check2MirrorParity(repoRoot) {
+  const errors = [];
+
+  const gitattributesPath = path.join(repoRoot, ".gitattributes");
+  if (!fs.existsSync(gitattributesPath) || !fs.lstatSync(gitattributesPath).isFile()) {
+    errors.push("缺少根目录 .gitattributes");
+  } else {
+    const gaBuf = fs.readFileSync(gitattributesPath);
+    if (hasUtf8Bom(gaBuf)) {
+      errors.push(".gitattributes 含 UTF-8 BOM");
+    }
+    if (hasCrlf(gaBuf)) {
+      errors.push(".gitattributes 含异常 CRLF 换行");
+    }
+    if (!gaBuf.toString("utf8").includes("eol=lf")) {
+      errors.push(".gitattributes 缺少 eol=lf 换行约束");
+    }
+  }
+
   const sourceDir = path.join(repoRoot, ".agents", "skills");
   const manifestPath = path.join(sourceDir, MANIFEST_FILENAME);
   if (!fs.existsSync(sourceDir)) {
@@ -241,14 +314,21 @@ function check2MirrorParity(repoRoot) {
     return { ok: false, detail: `缺少托管清单 .agents/skills/${MANIFEST_FILENAME}` };
   }
 
+  const manifestBuf = fs.readFileSync(manifestPath);
+  if (hasUtf8Bom(manifestBuf)) {
+    errors.push(`.agents/skills/${MANIFEST_FILENAME} 含 UTF-8 BOM`);
+  }
+  if (hasCrlf(manifestBuf)) {
+    errors.push(`.agents/skills/${MANIFEST_FILENAME} 含异常 CRLF 换行`);
+  }
+
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    manifest = JSON.parse(manifestBuf.toString("utf8"));
   } catch (err) {
     return { ok: false, detail: `托管清单 JSON 解析失败：${err.message}` };
   }
 
-  const errors = [];
   const managedSkills = manifest?.managedSkills;
   if (!managedSkills || typeof managedSkills !== "object") {
     return { ok: false, detail: "托管清单缺少合法 managedSkills 对象" };
@@ -289,7 +369,16 @@ function check2MirrorParity(repoRoot) {
       continue;
     }
     for (const relFile of listedFiles) {
-      const buf = fs.readFileSync(path.join(skillDir, relFile));
+      const absFile = path.join(skillDir, relFile);
+      const buf = fs.readFileSync(absFile);
+      if (isLikelyTextFile(absFile, buf)) {
+        if (hasUtf8Bom(buf)) {
+          errors.push(`.agents/skills/${skillName}/${relFile} 含 UTF-8 BOM`);
+        }
+        if (hasCrlf(buf)) {
+          errors.push(`.agents/skills/${skillName}/${relFile} 含异常 CRLF 换行`);
+        }
+      }
       const actualHash = sha256Buffer(buf);
       const expectedHash = managedSkills[skillName].files[relFile];
       if (actualHash !== expectedHash) {
@@ -318,8 +407,18 @@ function check2MirrorParity(repoRoot) {
         continue;
       }
       for (const relFile of listedFiles) {
-        const srcBuf = fs.readFileSync(path.join(sourceDir, skillName, relFile));
-        const dstBuf = fs.readFileSync(path.join(mirrorSkillDir, relFile));
+        const srcAbs = path.join(sourceDir, skillName, relFile);
+        const dstAbs = path.join(mirrorSkillDir, relFile);
+        const srcBuf = fs.readFileSync(srcAbs);
+        const dstBuf = fs.readFileSync(dstAbs);
+        if (isLikelyTextFile(dstAbs, dstBuf)) {
+          if (hasUtf8Bom(dstBuf)) {
+            errors.push(`${mirrorRel}/${skillName}/${relFile} 含 UTF-8 BOM`);
+          }
+          if (hasCrlf(dstBuf)) {
+            errors.push(`${mirrorRel}/${skillName}/${relFile} 含异常 CRLF 换行`);
+          }
+        }
         if (Buffer.compare(srcBuf, dstBuf) !== 0) {
           errors.push(`${mirrorRel}/${skillName}/${relFile} 与源字节不一致`);
         }
@@ -334,7 +433,14 @@ function check2MirrorParity(repoRoot) {
       errors.push(`缺少 Gemini 快捷命令 ${cmdRel}`);
       continue;
     }
-    const content = fs.readFileSync(cmdAbs, "utf8");
+    const cmdBuf = fs.readFileSync(cmdAbs);
+    if (hasUtf8Bom(cmdBuf)) {
+      errors.push(`${cmdRel} 含 UTF-8 BOM`);
+    }
+    if (hasCrlf(cmdBuf)) {
+      errors.push(`${cmdRel} 含异常 CRLF 换行`);
+    }
+    const content = cmdBuf.toString("utf8");
     const expectedRef = `.gemini/skills/${cmdName}/SKILL.md`;
     if (!content.includes(expectedRef) || !content.includes("description =") || !content.includes("prompt =")) {
       errors.push(`${cmdRel} 内容不完整或未指向 ${expectedRef}`);
@@ -346,7 +452,7 @@ function check2MirrorParity(repoRoot) {
   }
   return {
     ok: true,
-    detail: `6 个工具镜像目录（含 .codebuddy/skills）均与 .agents/skills/ 托管清单（${managedNames.length} 技能 / ${managedFileCount} 文件）逐字节一致，8 个 .gemini/commands/*.toml 完整有效`,
+    detail: `.gitattributes（eol=lf）有效、0 异常 CRLF/BOM，6 个工具镜像目录（含 .codebuddy/skills）均与 .agents/skills/ 托管清单（${managedNames.length} 技能 / ${managedFileCount} 文件）逐字节一致，8 个 .gemini/commands/*.toml 完整有效`,
   };
 }
 
@@ -813,8 +919,10 @@ STUDENT_FORBIDDEN_PREFIXES = [
     "soloOS/99_系统/同步工具/build-release-zip.py",
     "soloOS/99_系统/同步工具/verify-soloos.mjs",
     "soloOS/99_系统/同步工具/release-clean-baselines.json",
+    "soloOS/.gitattributes",
 ]
 OPEN_REQUIRED_PREFIXES = [
+    "soloOS/.gitattributes",
     "soloOS/.claude/skills/",
     "soloOS/.codex/skills/",
     "soloOS/.gemini/skills/",
@@ -894,12 +1002,14 @@ for spec in cfg["zips"]:
                     errs.append(f"{label}：检测到噪音条目 {fn}")
                 if ".obsidian/workspace" in fn or ".obsidian/cache" in fn:
                     errs.append(f"{label}：检测到 Obsidian 本地状态文件 {fn}")
+                if ".workbuddy/memory" in fn or ".codebuddy/memory" in fn:
+                    errs.append(f"{label}：检测到禁止打包的客户端自动记忆条目 {fn}")
                 if not fn.isascii() and (zi.flag_bits & 0x800) == 0:
                     errs.append(f"{label}：非 ASCII 文件名缺少 UTF-8 标志（0x800）：{fn}")
 
                 base_name = parts[-1]
                 ext = Path(base_name).suffix.lower()
-                if not fn.endswith("/") and (ext in TEXT_EXTS or base_name in {"LICENSE", ".gitignore"}):
+                if not fn.endswith("/") and (ext in TEXT_EXTS or base_name in {"LICENSE", ".gitignore", ".gitattributes"}):
                     raw = zf.read(zi)
                     if raw.startswith(b"\\xef\\xbb\\xbf"):
                         errs.append(f"{label}：文件含 UTF-8 BOM：{fn}")
@@ -1004,7 +1114,7 @@ print(json.dumps({"errors": errs, "summary": summary}, ensure_ascii=False))
   }
   return {
     ok: true,
-    detail: `基线指纹 4/4 一致 ＋ 实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、UTF-8 标志完备、uninitialized、无假示例、包内文件与目录引用 100% 存在）`,
+    detail: `基线指纹 4/4 一致 ＋ 实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、0 .workbuddy/.codebuddy memory、UTF-8 标志完备、uninitialized、无假示例、包内文件与目录引用 100% 存在）`,
   };
 }
 
@@ -1082,7 +1192,7 @@ function check8PrivacyJargonAndBudget(repoRoot, tree) {
     if (rel === "99_系统/同步工具/verify-soloos.mjs") continue;
     const ext = path.extname(rel).toLowerCase();
     const base = path.basename(rel);
-    if (!textExts.has(ext) && base !== "LICENSE" && base !== ".gitignore") continue;
+    if (!textExts.has(ext) && base !== "LICENSE" && base !== ".gitignore" && base !== ".gitattributes") continue;
     repoScanned += 1;
     const content = fs.readFileSync(path.join(repoRoot, rel), "utf8");
     scanTextForIssues(rel, content, hits);
@@ -1106,7 +1216,7 @@ for zip_path_str in cfg["zips"]:
                 continue
             base = fn.split("/")[-1]
             ext = Path(base).suffix.lower()
-            if ext not in TEXT_EXTS and base not in {"LICENSE", ".gitignore"}:
+            if ext not in TEXT_EXTS and base not in {"LICENSE", ".gitignore", ".gitattributes"}:
                 continue
             out.append({"label": f"{zp.name}:{fn}", "text": zf.read(zi).decode("utf-8", errors="replace")})
 print(json.dumps(out, ensure_ascii=False))
@@ -1133,6 +1243,7 @@ print(json.dumps(out, ensure_ascii=False))
 
 function main() {
   const { repoRoot } = parseArgs(process.argv.slice(2));
+  ensurePythonWithPyYaml();
   const tree = walkAll(repoRoot);
 
   const checks = [

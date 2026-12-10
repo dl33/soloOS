@@ -18,7 +18,9 @@
  *   4. 全面冲突拦截与动态回滚：未传 `--force` 时拦截（a）托管文件手工修改、（b）同名自装/非托管文件冲突、
  *      （c）同名自装目录含源外额外文件；写入前留存内存快照，任一步失败自动清理新建目录并逐字节回滚；
  *      支持 `--snapshot` 落盘快照到 `99_系统/初始备份/YYYY-MM-DD-HHMMSS-sync/`；
- *   5. 全程零软链接强校验（源与目标均不允许软链接）。
+ *   5. 全程零软链接强校验（源与目标均不允许软链接）；
+ *   6. Windows 换行符/BOM 免疫：文本文件统一去 UTF-8 BOM 并把 CRLF/CR 归一化为 LF 后计算 SHA-256，
+ *      写入镜像时直接写出无 BOM LF 字节（二进制文件保持原字节不变），杜绝 `core.autocrlf=true` 误报冲突。
  *
  * 用法：
  *   node 99_系统/同步工具/sync-agents.mjs [--force] [--snapshot] [--root <dir>]
@@ -44,6 +46,72 @@ const ALL_MIRRORS = Object.freeze([
   ".trae/skills",
 ]);
 const ALL_MIRRORS_SET = new Set(ALL_MIRRORS);
+
+const TEXT_FILE_EXTS = new Set([
+  ".md",
+  ".mdc",
+  ".base",
+  ".json",
+  ".toml",
+  ".mjs",
+  ".js",
+  ".cjs",
+  ".ts",
+  ".py",
+  ".txt",
+  ".yml",
+  ".yaml",
+  ".sh",
+  ".ps1",
+  ".css",
+  ".html",
+  ".xml",
+  ".csv",
+  ".canvas",
+]);
+
+const TEXT_FILE_NAMES = new Set([
+  "LICENSE",
+  "NOTICE",
+  ".gitignore",
+  ".gitattributes",
+  ".gitkeep",
+]);
+
+const BINARY_FILE_EXTS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".bmp",
+  ".pdf",
+  ".zip",
+  ".gz",
+  ".tar",
+  ".7z",
+  ".rar",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".otf",
+  ".mp3",
+  ".mp4",
+  ".wav",
+  ".mov",
+  ".exe",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".bin",
+  ".wasm",
+]);
+
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
 
 function parseArgs(argv) {
   let force = false;
@@ -80,12 +148,47 @@ function toPosix(p) {
   return p.split(path.sep).join("/");
 }
 
+function normalizeFileBytes(filePath, rawBuf) {
+  if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) {
+    return rawBuf;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const base = path.basename(filePath);
+  const isKnownText = TEXT_FILE_EXTS.has(ext) || TEXT_FILE_NAMES.has(base);
+  if (!isKnownText && BINARY_FILE_EXTS.has(ext)) {
+    return rawBuf;
+  }
+  // 含 NUL 字节的一律视作二进制文件，保持原字节不变
+  if (rawBuf.includes(0)) {
+    return rawBuf;
+  }
+  const hasBom =
+    rawBuf.length >= 3 &&
+    rawBuf[0] === 0xef &&
+    rawBuf[1] === 0xbb &&
+    rawBuf[2] === 0xbf;
+  const payload = hasBom ? rawBuf.subarray(3) : rawBuf;
+  let text;
+  try {
+    text = STRICT_UTF8_DECODER.decode(payload);
+  } catch {
+    // 非合法 UTF-8 视作二进制文件，保持原字节不变
+    return rawBuf;
+  }
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!hasBom && normalized === text) {
+    return rawBuf;
+  }
+  return Buffer.from(normalized, "utf8");
+}
+
 function sha256Buffer(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
 function sha256File(filePath) {
-  return sha256Buffer(fs.readFileSync(filePath));
+  const rawBuf = fs.readFileSync(filePath);
+  return sha256Buffer(normalizeFileBytes(filePath, rawBuf));
 }
 
 function formatTimestampMs(date = new Date()) {
@@ -262,7 +365,7 @@ function collectSourceSkills(repoRoot, sourceDir) {
     if (!fs.existsSync(skillMd) || !fs.lstatSync(skillMd).isFile()) {
       throw new Error(`技能目录缺少 SKILL.md：.agents/skills/${entry}`);
     }
-    const skillMdBuf = fs.readFileSync(skillMd);
+    const skillMdBuf = normalizeFileBytes(skillMd, fs.readFileSync(skillMd));
     if (skillMdBuf.toString("utf8").trim().length === 0) {
       throw new Error(`技能文件为空：.agents/skills/${entry}/SKILL.md`);
     }
@@ -291,7 +394,7 @@ function collectSourceSkills(repoRoot, sourceDir) {
 
 function loadPreviousManifest(repoRoot, sourceDir, manifestPath) {
   if (!fs.existsSync(manifestPath)) return null;
-  const raw = fs.readFileSync(manifestPath, "utf8");
+  const raw = normalizeFileBytes(manifestPath, fs.readFileSync(manifestPath)).toString("utf8");
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -675,13 +778,14 @@ function main() {
         }
         pruneEmptyDirs(dstSkillDir);
 
-        // 复制真实文件
+        // 复制真实文件（文本文件直接写出归一化后的无 BOM LF 字节，二进制文件保持原字节）
         for (const relFile of Object.keys(currFiles).sort()) {
           const srcFile = path.join(srcSkillDir, relFile);
           const dstFile = path.join(dstSkillDir, relFile);
           assertContainedPath(dstSkillDir, dstFile, `${mirrorRel}/${skillName}/${relFile}`);
           fs.mkdirSync(path.dirname(dstFile), { recursive: true });
-          fs.copyFileSync(srcFile, dstFile);
+          const outBuf = normalizeFileBytes(srcFile, fs.readFileSync(srcFile));
+          fs.writeFileSync(dstFile, outBuf);
           copiedCount += 1;
         }
       }

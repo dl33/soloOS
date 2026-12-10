@@ -13,7 +13,7 @@ build-release-zip.py — soloOS V1.1 严格发布白名单打包脚本（零软�
 
 安全红线：
   - 仅使用显式发布白名单，绝不做黑名单全仓扫描；
-  - 彻底排除 .env*、99_系统/初始备份/、用户个人笔记、.git/、dist/、node_modules/、.obsidian/workspace*、.obsidian/cache；
+  - 彻底排除 .env*、99_系统/初始备份/、用户个人笔记、.git/、dist/、node_modules/、.obsidian/workspace*、.obsidian/cache、.workbuddy/memory/、.codebuddy/memory/；
   - 打包前使用 UniqueKeyLoader 严查 YAML 重复键，并全量检验 00_关于我/（关于我/协作偏好/已启用扩展包）与豆包状态接力卡均处于干净未初始化占位态、无隐私/个人化残留；
   - 所有文本文件统一 UTF-8 无 BOM、LF 换行；所有非 ASCII 文件名显式带 UTF-8 标志位（0x800）；零软链接。
 """
@@ -75,6 +75,7 @@ OPEN_EXTRA_ROOT_FILES = [
     "CLAUDE.md",
     "GEMINI.md",
     ".gitignore",
+    ".gitattributes",
 ]
 
 OPEN_TOOL_CONFIG_FILES = [
@@ -208,6 +209,8 @@ FORBIDDEN_PATH_TOKENS = (
     "99_系统/初始备份",
     ".obsidian/workspace",
     ".obsidian/cache",
+    ".workbuddy/memory",
+    ".codebuddy/memory",
 )
 
 PRIVACY_PATTERNS = [
@@ -327,7 +330,7 @@ def read_normalized_bytes(abs_path: Path, rel_posix: str) -> bytes:
     raw = abs_path.read_bytes()
     name = abs_path.name
     ext = abs_path.suffix.lower()
-    if ext in TEXT_EXTENSIONS or name in {"LICENSE", ".gitignore", ".gitkeep"}:
+    if ext in TEXT_EXTENSIONS or name in {"LICENSE", ".gitignore", ".gitattributes", ".gitkeep"}:
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
