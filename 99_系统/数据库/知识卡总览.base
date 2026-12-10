@@ -1,0 +1,87 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - or:
+        - 'file.inFolder("04_知识卡")'
+        - 'file.inFolder("05_专题与资料")'
+    - not:
+        - 'file.inFolder("99_系统/模板")'
+        - 'file.inFolder("99_系统/示例参考")'
+formulas:
+  display_title: 'file.asLink(if(title, title, file.basename.replace("_", " ").replace("-", " ")))'
+  source_type: 'if(file.inFolder("04_知识卡"), "知识卡", if(file.inFolder("05_专题与资料/专题研究"), "专题研究", "收藏资料"))'
+  domain_display: 'if(domain, domain.toString().replace("[[", "").replace("]]", ""), file.folder.split("/").reverse()[0])'
+  tag_list: 'if(tags, tags.join(", "), "")'
+properties:
+  formula.display_title:
+    displayName: 标题
+  formula.source_type:
+    displayName: 类型
+  formula.domain_display:
+    displayName: 领域
+  formula.tag_list:
+    displayName: 标签
+  updated:
+    displayName: 更新时间
+  created:
+    displayName: 创建时间
+views:
+  - type: table
+    name: 🧠 知识卡
+    filters:
+      and:
+        - 'file.inFolder("04_知识卡")'
+    groupBy:
+      property: formula.domain_display
+      direction: ASC
+    order:
+      - formula.display_title
+      - formula.domain_display
+      - formula.tag_list
+      - updated
+    sort:
+      - property: formula.display_title
+        direction: ASC
+    columnSize:
+      formula.display_title: 240
+      formula.domain_display: 130
+      formula.tag_list: 220
+  - type: table
+    name: 📖 专题研究与资料
+    filters:
+      and:
+        - 'file.inFolder("05_专题与资料")'
+    groupBy:
+      property: formula.source_type
+      direction: ASC
+    order:
+      - formula.display_title
+      - formula.domain_display
+      - formula.tag_list
+      - created
+    sort:
+      - property: created
+        direction: DESC
+    columnSize:
+      formula.display_title: 260
+      formula.domain_display: 130
+      formula.tag_list: 200
+  - type: table
+    name: 🔍 全部知识
+    groupBy:
+      property: formula.source_type
+      direction: ASC
+    order:
+      - formula.display_title
+      - formula.domain_display
+      - formula.tag_list
+      - created
+    sort:
+      - property: formula.domain_display
+        direction: ASC
+      - property: formula.display_title
+        direction: ASC
+    columnSize:
+      formula.display_title: 260
+      formula.domain_display: 130
+      formula.tag_list: 220

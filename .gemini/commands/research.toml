@@ -1,0 +1,5 @@
+description = "针对一个问题做系统调研并沉淀专题报告与知识卡"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/research/SKILL.md`，帮我系统研究下面这个问题。
+研究主题：{{args}}
+"""

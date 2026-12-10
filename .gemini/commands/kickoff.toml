@@ -1,0 +1,5 @@
+description = "把一个模糊想法拆成带完成标准与行动清单的进行中项目"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/kickoff/SKILL.md`，帮我立项并拆解这件事。
+用户想法：{{args}}
+"""

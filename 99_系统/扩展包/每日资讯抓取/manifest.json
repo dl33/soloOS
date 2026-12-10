@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "daily-digest",
+  "name": "每日资讯抓取",
+  "version": "1.1.0",
+  "type": "scene-pack",
+  "description": "按自定义中英文主题去噪整理每日或周期资讯日报，并沉淀可复用要点到知识卡。",
+  "targetAudience": "想每天花 5 分钟掌握行业动态、过滤水文与标题党的用户",
+  "skills": [
+    {
+      "name": "daily-digest",
+      "source": ".",
+      "entry": "SKILL.md",
+      "summary": "筛选去噪行业动态并生成结构化资讯日报"
+    }
+  ],
+  "templates": [
+    "模板/资讯日报模板.md"
+  ],
+  "samples": [],
+  "checklist": null,
+  "doubaoCard": null
+}

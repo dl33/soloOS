@@ -1,0 +1,5 @@
+description = "开启今日计划，挑出今日 3 件重点并更新每日记录"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/start-my-day/SKILL.md`，为我梳理今天的计划。
+用户补充信息：{{args}}
+"""

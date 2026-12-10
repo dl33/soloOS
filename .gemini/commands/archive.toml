@@ -1,0 +1,5 @@
+description = "归档已完成项目与随手记，归档前先提炼可复用方法进知识卡"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/archive/SKILL.md`，帮我梳理并归档已完成事项。
+补充说明：{{args}}
+"""

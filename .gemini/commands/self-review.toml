@@ -1,0 +1,5 @@
+description = "基于真实记录做周复盘或月复盘，只定 1 个下期最小改进动作"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/self-review/SKILL.md`，基于我最近的真实记录做复盘。
+复盘范围或补充：{{args}}
+"""

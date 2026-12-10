@@ -1,0 +1,5 @@
+description = "快问快答：结合个人档案与知识卡，用自然人话直接给结论"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/ask/SKILL.md`，直接回答我的问题。
+我的问题：{{args}}
+"""

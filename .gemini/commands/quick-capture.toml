@@ -1,0 +1,5 @@
+description = "整理随手记、语音转写、会议或课堂笔记并分类入库"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/quick-capture/SKILL.md`，帮我整理并保存下面这段内容。
+用户内容：{{args}}
+"""

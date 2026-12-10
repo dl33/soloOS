@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "99_系统/同步工具/sync-agents.mjs",
+  "mirrors": [
+    ".claude/skills",
+    ".codex/skills",
+    ".gemini/skills",
+    ".codebuddy/skills",
+    ".workbuddy/skills",
+    ".trae/skills"
+  ],
+  "managedSkills": {
+    "archive": {
+      "files": {
+        "SKILL.md": "f0158f40fa04dce0acf54c7f1db961eb40bb8637ce51e84eb4bc7428aa72eb04"
+      }
+    },
+    "ask": {
+      "files": {
+        "SKILL.md": "5ae11037b8f9e1fa500ead8bbcbabfd26b0debb5af7633e7cef9e5c1d287645a"
+      }
+    },
+    "brainstorm": {
+      "files": {
+        "SKILL.md": "ebfab254433591b5040e677583fc48f4b169f2e9fca92ef8aa5b34d744c25f7d"
+      }
+    },
+    "init-solo-os": {
+      "files": {
+        "SKILL.md": "4204f7b1933d511f5d80207c1b8e04fc9e33f85d6d901290f2020233c59a0143"
+      }
+    },
+    "json-canvas": {
+      "files": {
+        "SKILL.md": "7889dc1959fa406af65ddc412737c8cbb9703e182b381a60ff00719e25b6c78d"
+      }
+    },
+    "kickoff": {
+      "files": {
+        "SKILL.md": "c4d254d351812af206d8fa342050127f94bc0641bce9fa65a5743fe9dd5a5863"
+      }
+    },
+    "manage-plugins": {
+      "files": {
+        "SKILL.md": "3e459227f9c11c85d42fc37930c51de53107f63a0f3836c2b672f59652ad85af"
+      }
+    },
+    "obsidian-bases": {
+      "files": {
+        "SKILL.md": "f8860638cd56d55be6245a5310f86d3ab92db0b729052703523c674b03e4a1a5"
+      }
+    },
+    "obsidian-markdown": {
+      "files": {
+        "SKILL.md": "fde01ec2ec340a80f057325b4a74a880642fb6d8a2c21bdbc7d06e2ea00694fd"
+      }
+    },
+    "quick-capture": {
+      "files": {
+        "SKILL.md": "d846fbf75629cedae6313ea6dbce47290159506cc9c597db03ba3af56d8e355f"
+      }
+    },
+    "research": {
+      "files": {
+        "SKILL.md": "83eb3bd9ce213b8245f86f7000b27ecd123b54429f200d30a03b53605e86d53d"
+      }
+    },
+    "self-review": {
+      "files": {
+        "SKILL.md": "9c3d38a9f54adb313df38874db6caba31437f96f8aaba8c76af307eb79a2262b"
+      }
+    },
+    "start-my-day": {
+      "files": {
+        "SKILL.md": "b54afcb2a0c0f2d4c2911b3483f4585eb46de38b99bbb11b432508f35674597f"
+      }
+    }
+  }
+}

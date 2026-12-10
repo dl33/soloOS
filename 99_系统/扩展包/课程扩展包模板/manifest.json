@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "course-pack-template",
+  "name": "课程扩展包模板",
+  "version": "1.1.0",
+  "type": "course-pack",
+  "description": "一课一包标准脚手架：含课后实操技能、模板、脱敏练习样例、分课验货单与本课豆包复制卡，可直接复制换皮用于任意新课。",
+  "targetAudience": "需要把某门课程或训练营流程做成预装成品包的讲师与学习者",
+  "skills": [
+    {
+      "name": "lesson-practice",
+      "source": "skills/lesson-practice",
+      "entry": "SKILL.md",
+      "summary": "带学员用脱敏样例或真实材料完成本课实操，并产出可核验的课后实操卡"
+    }
+  ],
+  "templates": [
+    "模板/课后实操卡模板.md"
+  ],
+  "samples": [
+    "脱敏练习样例/样例-会议纪要原文.md"
+  ],
+  "checklist": "分课验货单.md",
+  "doubaoCard": "本课豆包复制卡.md"
+}

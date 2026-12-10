@@ -1,0 +1,5 @@
+description = "头脑风暴：追问好问题、反面挑漏洞、收成 2～3 条可行方向"
+prompt = """
+请完整读取并遵循根目录 `AGENTS.md` 与 `.gemini/skills/brainstorm/SKILL.md`，陪我一起头脑风暴。
+我的想法：{{args}}
+"""

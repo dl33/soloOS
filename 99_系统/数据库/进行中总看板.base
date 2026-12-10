@@ -1,0 +1,90 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - or:
+        - 'file.inFolder("03_进行中")'
+        - 'file.inFolder("01_随手记")'
+    - not:
+        - 'file.inFolder("99_系统/模板")'
+        - 'file.inFolder("99_系统/示例参考")'
+        - 'file.inFolder("99_系统/归档")'
+formulas:
+  display_title: 'file.asLink(if(title, title, file.basename.replace("_", " ")))'
+  due_relative: 'if(due, date(due).relative(), "")'
+  is_overdue: 'if(due, date(due) < today() && status != "done" && status != "processed", false)'
+  urgency_icon: 'if(formula.is_overdue, "🔴", if(due && date(due) <= today() + "3d", "🟠", if(due && date(due) <= today() + "7d", "🟡", "🟢")))'
+  priority_label: 'if(priority == "P0", "🔥 紧急", if(priority == "P1", "⚡ 高", if(priority == "P2", "📌 中", if(priority == "P3", "📋 低", "💭 待定"))))'
+  domain_display: 'if(domain, domain.toString().replace("[[", "").replace("]]", ""), "")'
+properties:
+  formula.urgency_icon:
+    displayName: 紧急度
+  formula.display_title:
+    displayName: 事项标题
+  formula.priority_label:
+    displayName: 优先级
+  formula.due_relative:
+    displayName: 截止时间
+  status:
+    displayName: 状态
+  formula.domain_display:
+    displayName: 所属领域
+  created:
+    displayName: 创建日期
+views:
+  - type: table
+    name: 🚀 进行中项目
+    filters:
+      and:
+        - 'file.inFolder("03_进行中")'
+        - 'type == "project"'
+        - 'status == "active"'
+    groupBy:
+      property: priority
+      direction: ASC
+    order:
+      - formula.urgency_icon
+      - formula.display_title
+      - formula.priority_label
+      - formula.due_relative
+      - formula.domain_display
+    sort:
+      - property: formula.urgency_icon
+        direction: DESC
+      - property: formula.display_title
+        direction: ASC
+    columnSize:
+      formula.urgency_icon: 90
+      formula.display_title: 260
+      formula.priority_label: 100
+      formula.due_relative: 110
+  - type: table
+    name: 📥 待整理随手记
+    filters:
+      and:
+        - 'file.inFolder("01_随手记")'
+        - 'status != "processed"'
+    groupBy:
+      property: priority
+      direction: ASC
+    order:
+      - formula.urgency_icon
+      - formula.display_title
+      - formula.priority_label
+      - created
+    columnSize:
+      formula.urgency_icon: 90
+      formula.display_title: 280
+      formula.priority_label: 100
+  - type: table
+    name: ⏸️ 暂缓项目
+    filters:
+      and:
+        - 'file.inFolder("03_进行中")'
+        - 'status == "on-hold"'
+    order:
+      - formula.display_title
+      - formula.priority_label
+      - formula.domain_display
+      - formula.due_relative
+    columnSize:
+      formula.display_title: 260

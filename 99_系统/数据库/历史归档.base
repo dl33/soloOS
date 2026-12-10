@@ -1,0 +1,87 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - or:
+        - 'file.inFolder("99_系统/归档")'
+        - 'file.inFolder("03_进行中")'
+        - 'file.inFolder("01_随手记")'
+    - not:
+        - 'file.inFolder("99_系统/模板")'
+        - 'file.inFolder("99_系统/示例参考")'
+formulas:
+  display_title: 'file.asLink(if(title, title, file.basename.replace("_", " ")))'
+  priority_label: 'if(priority == "P0", "🔥 紧急", if(priority == "P1", "⚡ 高", if(priority == "P2", "📌 中", if(priority == "P3", "📋 低", "💭 待定"))))'
+  archive_category: 'if(file.inFolder("99_系统/归档/项目"), "已归档项目", if(file.inFolder("99_系统/归档/随手记"), "已归档随手记", if(file.inFolder("03_进行中"), "待归档项目", if(file.inFolder("01_随手记"), "待归档随手记", "其他归档"))))'
+  domain_display: 'if(domain, domain.toString().replace("[[", "").replace("]]", ""), "")'
+properties:
+  formula.display_title:
+    displayName: 标题
+  formula.archive_category:
+    displayName: 归档类别
+  formula.priority_label:
+    displayName: 原优先级
+  formula.domain_display:
+    displayName: 所属领域
+  status:
+    displayName: 当前状态
+  created:
+    displayName: 创建时间
+views:
+  - type: table
+    name: ⏳ 待归档
+    filters:
+      and:
+        - not:
+            - 'file.inFolder("99_系统/归档")'
+        - or:
+            - 'status == "done"'
+            - 'status == "processed"'
+    groupBy:
+      property: formula.archive_category
+      direction: ASC
+    order:
+      - formula.display_title
+      - formula.archive_category
+      - status
+      - created
+    columnSize:
+      formula.display_title: 280
+  - type: table
+    name: ✅ 已归档项目
+    filters:
+      and:
+        - 'file.inFolder("99_系统/归档/项目")'
+    order:
+      - formula.display_title
+      - formula.priority_label
+      - formula.domain_display
+      - status
+      - created
+    columnSize:
+      formula.display_title: 280
+  - type: table
+    name: 📥 已归档随手记
+    filters:
+      and:
+        - 'file.inFolder("99_系统/归档/随手记")'
+    order:
+      - formula.display_title
+      - status
+      - created
+    columnSize:
+      formula.display_title: 300
+  - type: table
+    name: 🗂️ 全部归档
+    filters:
+      and:
+        - 'file.inFolder("99_系统/归档")'
+    groupBy:
+      property: formula.archive_category
+      direction: ASC
+    order:
+      - formula.display_title
+      - formula.archive_category
+      - status
+      - created
+    columnSize:
+      formula.display_title: 280
