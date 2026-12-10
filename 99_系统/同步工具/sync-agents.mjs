@@ -3,7 +3,8 @@
  * sync-agents.mjs — soloOS V1.1 跨平台多 AI 工具技能同步脚本（零依赖，零软链接）
  *
  * 核心能力：
- *   1. 将 `.agents/skills/` 中的托管技能以真实文件副本同步到 6 个镜像目录：
+ *   1. 支持全部 6 个工具镜像目录（若 `.soloos-managed.json` 声明了合法 `mirrors` 子集，如学员包仅含
+ *      `.codebuddy/skills` 与 `.workbuddy/skills`，则自动尊重该子集，绝不凭空创建多余开发目录）：
  *        - .claude/skills
  *        - .codex/skills
  *        - .gemini/skills
@@ -11,10 +12,12 @@
  *        - .workbuddy/skills
  *        - .trae/skills
  *   2. 拒空源防误删：源目录缺失或无有效 SKILL.md 时直接报错退出，绝不清零镜像；
- *   3. 托管清单保护：在 `.agents/skills/.soloos-managed.json` 记录托管技能与 SHA-256 哈希，
- *      只同步/清理托管技能，完整保留用户在镜像目录里自装的非托管技能；
- *   4. 冲突拦截与自动回滚：镜像中托管文件被手工修改且未传 `--force` 时拒绝覆盖并列出冲突；
- *      写入前留存内存快照，任一步失败自动回滚；支持 `--snapshot` 落盘快照到 `99_系统/初始备份/`；
+ *   3. 托管清单保护与路径安全校验：在 `.agents/skills/.soloos-managed.json` 记录托管技能与 SHA-256 哈希，
+ *      强校验 `mirrors` 白名单以及所有 `skillName`/`relFile` 不含 `..`、非绝对路径、不越界；
+ *      完整保留用户在镜像目录里自装的非托管技能；
+ *   4. 全面冲突拦截与动态回滚：未传 `--force` 时拦截（a）托管文件手工修改、（b）同名自装/非托管文件冲突、
+ *      （c）同名自装目录含源外额外文件；写入前留存内存快照，任一步失败自动清理新建目录并逐字节回滚；
+ *      支持 `--snapshot` 落盘快照到 `99_系统/初始备份/YYYY-MM-DD-HHMMSS-sync/`；
  *   5. 全程零软链接强校验（源与目标均不允许软链接）。
  *
  * 用法：
@@ -32,14 +35,15 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, "..", "..");
 
 const MANIFEST_FILENAME = ".soloos-managed.json";
 
-const TARGET_MIRRORS = [
+const ALL_MIRRORS = Object.freeze([
   ".claude/skills",
   ".codex/skills",
   ".gemini/skills",
   ".codebuddy/skills",
   ".workbuddy/skills",
   ".trae/skills",
-];
+]);
+const ALL_MIRRORS_SET = new Set(ALL_MIRRORS);
 
 function parseArgs(argv) {
   let force = false;
@@ -90,6 +94,55 @@ function formatTimestamp(date = new Date()) {
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-` +
     `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
   );
+}
+
+function assertContainedPath(rootDir, candidatePath, label) {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(candidatePath);
+  if (
+    resolvedTarget !== resolvedRoot &&
+    !resolvedTarget.startsWith(resolvedRoot + path.sep)
+  ) {
+    throw new Error(`路径越界拦截：${label} 试图越出安全根目录`);
+  }
+}
+
+function assertSafeSkillName(skillName, contextLabel) {
+  if (typeof skillName !== "string" || skillName.length === 0) {
+    throw new Error(`${contextLabel} 存在空技能名`);
+  }
+  if (
+    skillName === "." ||
+    skillName === ".." ||
+    skillName.startsWith(".") ||
+    skillName.includes("/") ||
+    skillName.includes("\\") ||
+    skillName.includes("..") ||
+    skillName.includes("\0") ||
+    path.isAbsolute(skillName)
+  ) {
+    throw new Error(`路径安全拦截：${contextLabel} 中技能名非法（${skillName}）`);
+  }
+}
+
+function assertSafeRelFile(relFile, contextLabel) {
+  if (typeof relFile !== "string" || relFile.length === 0) {
+    throw new Error(`${contextLabel} 存在空文件路径`);
+  }
+  if (
+    relFile.includes("\\") ||
+    relFile.includes("\0") ||
+    relFile.startsWith("/") ||
+    path.isAbsolute(relFile)
+  ) {
+    throw new Error(`路径安全拦截：${contextLabel} 中相对路径非法（${relFile}）`);
+  }
+  const segments = relFile.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`路径安全拦截：${contextLabel} 包含越界片段（${relFile}）`);
+    }
+  }
 }
 
 function assertPathNotSymlinkChain(repoRoot, targetPath) {
@@ -176,7 +229,9 @@ function collectSourceSkills(repoRoot, sourceDir) {
 
   for (const entry of fs.readdirSync(sourceDir).sort()) {
     if (entry === ".DS_Store" || entry === MANIFEST_FILENAME || entry.startsWith(".")) continue;
+    assertSafeSkillName(entry, ".agents/skills/");
     const skillDir = path.join(sourceDir, entry);
+    assertContainedPath(sourceDir, skillDir, `.agents/skills/${entry}`);
     const entryStat = fs.lstatSync(skillDir);
     if (!entryStat.isDirectory()) continue;
 
@@ -192,7 +247,9 @@ function collectSourceSkills(repoRoot, sourceDir) {
     const relFiles = listRelativeFiles(repoRoot, skillDir);
     const filesMap = {};
     for (const relFile of relFiles) {
+      assertSafeRelFile(relFile, `.agents/skills/${entry}`);
       const absFile = path.join(skillDir, relFile);
+      assertContainedPath(skillDir, absFile, `.agents/skills/${entry}/${relFile}`);
       filesMap[relFile] = sha256File(absFile);
       totalFiles += 1;
     }
@@ -209,7 +266,7 @@ function collectSourceSkills(repoRoot, sourceDir) {
   return { skills, skillNames, totalFiles };
 }
 
-function loadPreviousManifest(manifestPath) {
+function loadPreviousManifest(repoRoot, sourceDir, manifestPath) {
   if (!fs.existsSync(manifestPath)) return null;
   const raw = fs.readFileSync(manifestPath, "utf8");
   let parsed;
@@ -218,34 +275,85 @@ function loadPreviousManifest(manifestPath) {
   } catch (err) {
     throw new Error(`托管清单 JSON 损坏，无法解析：${manifestPath}（${err.message}）`);
   }
-  if (!parsed || typeof parsed !== "object" || typeof parsed.managedSkills !== "object") {
-    throw new Error(`托管清单缺少合法 managedSkills 字段：${manifestPath}`);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`托管清单顶层必须为 JSON 对象：${manifestPath}`);
   }
-  return parsed;
+  if (
+    !parsed.managedSkills ||
+    typeof parsed.managedSkills !== "object" ||
+    Array.isArray(parsed.managedSkills)
+  ) {
+    throw new Error(`托管清单缺少合法 managedSkills 对象：${manifestPath}`);
+  }
+
+  // 校验 mirrors 白名单（若存在）
+  let validatedMirrors = null;
+  if (parsed.mirrors !== undefined) {
+    if (!Array.isArray(parsed.mirrors) || parsed.mirrors.length === 0) {
+      throw new Error(`托管清单 mirrors 必须为非空数组：${manifestPath}`);
+    }
+    const seen = new Set();
+    validatedMirrors = [];
+    for (const mirrorRel of parsed.mirrors) {
+      if (typeof mirrorRel !== "string" || !ALL_MIRRORS_SET.has(mirrorRel)) {
+        throw new Error(
+          `路径安全拦截：托管清单 mirrors 包含白名单之外的目标（${String(mirrorRel)}）`
+        );
+      }
+      if (seen.has(mirrorRel)) {
+        throw new Error(`托管清单 mirrors 存在重复项：${mirrorRel}`);
+      }
+      seen.add(mirrorRel);
+      assertContainedPath(repoRoot, path.join(repoRoot, mirrorRel), mirrorRel);
+      validatedMirrors.push(mirrorRel);
+    }
+  }
+
+  // 校验所有 skillName 与 relFile 路径安全性
+  for (const [skillName, skillObj] of Object.entries(parsed.managedSkills)) {
+    assertSafeSkillName(skillName, MANIFEST_FILENAME);
+    assertContainedPath(sourceDir, path.join(sourceDir, skillName), `${MANIFEST_FILENAME}:${skillName}`);
+    if (
+      !skillObj ||
+      typeof skillObj !== "object" ||
+      !skillObj.files ||
+      typeof skillObj.files !== "object" ||
+      Array.isArray(skillObj.files)
+    ) {
+      throw new Error(`托管清单技能项结构非法：${skillName}`);
+    }
+    for (const [relFile, hashVal] of Object.entries(skillObj.files)) {
+      assertSafeRelFile(relFile, `${MANIFEST_FILENAME}:${skillName}`);
+      assertContainedPath(
+        path.join(sourceDir, skillName),
+        path.join(sourceDir, skillName, relFile),
+        `${MANIFEST_FILENAME}:${skillName}/${relFile}`
+      );
+      if (typeof hashVal !== "string" || !/^[0-9a-f]{64}$/i.test(hashVal)) {
+        throw new Error(`托管清单哈希值格式非法：${skillName}/${relFile}`);
+      }
+    }
+  }
+
+  return {
+    ...parsed,
+    mirrors: validatedMirrors,
+  };
 }
 
 function captureDirContents(repoRoot, dirPath) {
   if (!fs.existsSync(dirPath)) {
-    return { existed: false, files: {} };
+    return { existed: false, isDir: false, files: {} };
+  }
+  const stat = fs.lstatSync(dirPath);
+  if (!stat.isDirectory()) {
+    return { existed: true, isDir: false, raw: fs.readFileSync(dirPath), files: {} };
   }
   const files = {};
   for (const relFile of listRelativeFiles(repoRoot, dirPath)) {
     files[relFile] = fs.readFileSync(path.join(dirPath, relFile));
   }
-  return { existed: true, files };
-}
-
-function restoreDirContents(dirPath, snapshot) {
-  if (fs.existsSync(dirPath)) {
-    fs.rmSync(dirPath, { recursive: true, force: true });
-  }
-  if (!snapshot.existed) return;
-  fs.mkdirSync(dirPath, { recursive: true });
-  for (const [relFile, buf] of Object.entries(snapshot.files)) {
-    const absFile = path.join(dirPath, relFile);
-    fs.mkdirSync(path.dirname(absFile), { recursive: true });
-    fs.writeFileSync(absFile, buf);
-  }
+  return { existed: true, isDir: true, files };
 }
 
 function pruneEmptyDirs(rootDir, currentDir = rootDir) {
@@ -261,7 +369,47 @@ function pruneEmptyDirs(rootDir, currentDir = rootDir) {
   }
 }
 
-function writeDiskSnapshot(repoRoot, manifestPath, managedNames) {
+function restoreDirContentsSmart(repoRoot, dirPath, snapshot) {
+  if (!snapshot.existed) {
+    if (fs.existsSync(dirPath)) {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  if (!snapshot.isDir) {
+    if (fs.existsSync(dirPath) && fs.lstatSync(dirPath).isDirectory()) {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    }
+    if (!fs.existsSync(dirPath) || Buffer.compare(fs.readFileSync(dirPath), snapshot.raw) !== 0) {
+      fs.writeFileSync(dirPath, snapshot.raw);
+    }
+    return;
+  }
+
+  fs.mkdirSync(dirPath, { recursive: true });
+  const currentFiles = listRelativeFiles(repoRoot, dirPath);
+  for (const relFile of currentFiles) {
+    if (!(relFile in snapshot.files)) {
+      fs.rmSync(path.join(dirPath, relFile), { force: true });
+    }
+  }
+  pruneEmptyDirs(dirPath);
+
+  for (const [relFile, origBuf] of Object.entries(snapshot.files)) {
+    const absFile = path.join(dirPath, relFile);
+    fs.mkdirSync(path.dirname(absFile), { recursive: true });
+    if (fs.existsSync(absFile)) {
+      const currBuf = fs.readFileSync(absFile);
+      if (Buffer.compare(currBuf, origBuf) === 0) {
+        continue;
+      }
+    }
+    fs.writeFileSync(absFile, origBuf);
+  }
+}
+
+function writeDiskSnapshot(repoRoot, manifestPath, activeMirrors, managedNames) {
   const backupRoot = path.join(
     repoRoot,
     "99_系统",
@@ -276,12 +424,12 @@ function writeDiskSnapshot(repoRoot, manifestPath, managedNames) {
     fs.copyFileSync(manifestPath, dst);
   }
 
-  for (const mirrorRel of TARGET_MIRRORS) {
+  for (const mirrorRel of activeMirrors) {
     const mirrorDir = path.join(repoRoot, mirrorRel);
     if (!fs.existsSync(mirrorDir)) continue;
     for (const skillName of managedNames) {
       const skillDir = path.join(mirrorDir, skillName);
-      if (!fs.existsSync(skillDir)) continue;
+      if (!fs.existsSync(skillDir) || !fs.lstatSync(skillDir).isDirectory()) continue;
       for (const relFile of listRelativeFiles(repoRoot, skillDir)) {
         const src = path.join(skillDir, relFile);
         const dst = path.join(backupRoot, mirrorRel, skillName, relFile);
@@ -294,26 +442,61 @@ function writeDiskSnapshot(repoRoot, manifestPath, managedNames) {
   return backupRoot;
 }
 
-function detectConflicts(repoRoot, prevManagedSkills, currentManagedSkills, managedNames) {
+function detectConflicts(repoRoot, activeMirrors, prevManagedSkills, currentManagedSkills, managedNames) {
   const conflicts = [];
-  for (const mirrorRel of TARGET_MIRRORS) {
+  for (const mirrorRel of activeMirrors) {
     const mirrorDir = path.join(repoRoot, mirrorRel);
     if (!fs.existsSync(mirrorDir)) continue;
 
     for (const skillName of managedNames) {
-      const prevFiles = prevManagedSkills[skillName]?.files ?? {};
-      const currFiles = currentManagedSkills[skillName]?.files ?? {};
-      const trackedFiles = new Set([...Object.keys(prevFiles), ...Object.keys(currFiles)]);
+      const prevSkill = prevManagedSkills[skillName];
+      const currSkill = currentManagedSkills[skillName];
+      const prevFiles = prevSkill?.files ?? {};
+      const currFiles = currSkill?.files ?? {};
+      const mirrorSkillDir = path.join(mirrorDir, skillName);
 
+      if (!fs.existsSync(mirrorSkillDir)) continue;
+      const dirStat = fs.lstatSync(mirrorSkillDir);
+      if (!dirStat.isDirectory()) {
+        conflicts.push(`${mirrorRel}/${skillName}（同名非目录文件冲突）`);
+        continue;
+      }
+
+      const trackedFiles = new Set([...Object.keys(prevFiles), ...Object.keys(currFiles)]);
       for (const relFile of [...trackedFiles].sort()) {
-        const mirrorFile = path.join(mirrorDir, skillName, relFile);
+        const mirrorFile = path.join(mirrorSkillDir, relFile);
         if (!fs.existsSync(mirrorFile)) continue;
         const mirrorHash = sha256File(mirrorFile);
         const prevHash = prevFiles[relFile];
         const srcHash = currFiles[relFile];
 
-        if (prevHash && mirrorHash !== prevHash && mirrorHash !== srcHash) {
-          conflicts.push(`${mirrorRel}/${skillName}/${relFile}`);
+        if (prevHash) {
+          if (mirrorHash !== prevHash && mirrorHash !== srcHash) {
+            conflicts.push(`${mirrorRel}/${skillName}/${relFile}（托管文件被手工修改）`);
+          }
+        } else if (mirrorHash !== srcHash) {
+          conflicts.push(`${mirrorRel}/${skillName}/${relFile}（存在同名自装/非托管文件且内容与源不同）`);
+        }
+      }
+
+      // 拦截同名自装目录中含有源技能之外的额外文件
+      const existingMirrorFiles = listRelativeFiles(repoRoot, mirrorSkillDir);
+      if (!prevSkill) {
+        for (const existingRel of existingMirrorFiles) {
+          if (!(existingRel in currFiles)) {
+            conflicts.push(
+              `${mirrorRel}/${skillName}/${existingRel}（同名自装技能目录含源外额外文件）`
+            );
+          }
+        }
+      } else if (!currSkill) {
+        // 卸载旧托管技能时，若镜像目录内存在用户额外放入的非托管文件，也拦截保护
+        for (const existingRel of existingMirrorFiles) {
+          if (!(existingRel in prevFiles)) {
+            conflicts.push(
+              `${mirrorRel}/${skillName}/${existingRel}（待清理托管目录含用户新增非托管文件）`
+            );
+          }
         }
       }
     }
@@ -321,7 +504,7 @@ function detectConflicts(repoRoot, prevManagedSkills, currentManagedSkills, mana
   return conflicts;
 }
 
-function buildManifestJson(currentManagedSkills) {
+function buildManifestJson(activeMirrors, currentManagedSkills) {
   const ordered = {};
   for (const skillName of Object.keys(currentManagedSkills).sort()) {
     const orderedFiles = {};
@@ -335,7 +518,7 @@ function buildManifestJson(currentManagedSkills) {
       {
         schemaVersion: 1,
         generatedBy: "99_系统/同步工具/sync-agents.mjs",
-        mirrors: TARGET_MIRRORS,
+        mirrors: activeMirrors,
         managedSkills: ordered,
       },
       null,
@@ -349,33 +532,36 @@ function main() {
   const sourceDir = path.join(repoRoot, ".agents", "skills");
   const manifestPath = path.join(sourceDir, MANIFEST_FILENAME);
 
-  // 1. 强校验源目录（拒空源 + 零软链接）
+  // 1. 强校验源目录（拒空源 + 零软链接 + 路径安全）
   const { skills: currentManagedSkills, skillNames, totalFiles } = collectSourceSkills(
     repoRoot,
     sourceDir
   );
 
-  // 2. 强校验全部 6 个目标镜像无软链接
-  for (const mirrorRel of TARGET_MIRRORS) {
+  // 2. 读取并强校验上次托管清单（含路径越界与 mirrors 白名单检查）
+  const prevManifest = loadPreviousManifest(repoRoot, sourceDir, manifestPath);
+  const prevManagedSkills = prevManifest?.managedSkills ?? {};
+  const activeMirrors = prevManifest?.mirrors ? [...prevManifest.mirrors] : [...ALL_MIRRORS];
+
+  // 3. 强校验全部目标镜像无软链接
+  for (const mirrorRel of activeMirrors) {
     assertNoSymlinks(repoRoot, path.join(repoRoot, mirrorRel));
   }
 
-  // 3. 读取上次托管清单并计算受管技能集合
-  const prevManifest = loadPreviousManifest(manifestPath);
-  const prevManagedSkills = prevManifest?.managedSkills ?? {};
   const managedNames = [
     ...new Set([...Object.keys(prevManagedSkills), ...Object.keys(currentManagedSkills)]),
   ].sort();
 
-  // 4. 冲突检查（未传 --force 时拒绝覆盖手工改过的托管文件）
+  // 4. 冲突检查（托管修改 + 同名自装文件/额外文件均拦截，除非 --force）
   const conflicts = detectConflicts(
     repoRoot,
+    activeMirrors,
     prevManagedSkills,
     currentManagedSkills,
     managedNames
   );
   if (conflicts.length > 0 && !force) {
-    console.error("同步中止：检测到以下托管镜像文件被手工修改，与上次同步快照及当前源均不一致：");
+    console.error("同步中止：检测到以下冲突项，拒绝静默覆盖或删除：");
     for (const item of conflicts) {
       console.error(`  - ${item}`);
     }
@@ -390,9 +576,14 @@ function main() {
     mirrors: {},
   };
 
-  for (const mirrorRel of TARGET_MIRRORS) {
+  for (const mirrorRel of activeMirrors) {
     const mirrorDir = path.join(repoRoot, mirrorRel);
-    const mirrorSnap = { existed: fs.existsSync(mirrorDir), skills: {} };
+    const parentDir = path.dirname(mirrorDir);
+    const mirrorSnap = {
+      existed: fs.existsSync(mirrorDir),
+      parentExisted: fs.existsSync(parentDir),
+      skills: {},
+    };
     for (const skillName of managedNames) {
       mirrorSnap.skills[skillName] = captureDirContents(
         repoRoot,
@@ -404,21 +595,21 @@ function main() {
 
   let diskSnapshotDir = null;
   if (snapshot) {
-    diskSnapshotDir = writeDiskSnapshot(repoRoot, manifestPath, managedNames);
+    diskSnapshotDir = writeDiskSnapshot(repoRoot, manifestPath, activeMirrors, managedNames);
   }
 
   console.log(
-    `soloOS 技能同步开始：源目录 .agents/skills/ 共 ${skillNames.length} 个托管技能、${totalFiles} 个文件`
+    `soloOS 技能同步开始：源目录 .agents/skills/ 共 ${skillNames.length} 个托管技能、${totalFiles} 个文件（目标镜像 ${activeMirrors.length} 个）`
   );
   if (diskSnapshotDir) {
     console.log(`  ✓ 已落盘同步前快照：${toPosix(path.relative(repoRoot, diskSnapshotDir))}`);
   }
 
-  // 6. 执行同步，任一步失败自动回滚
+  // 6. 执行同步，任一步失败自动清理新建目录并逐字节回滚
   try {
     let totalMirroredFiles = 0;
 
-    for (const mirrorRel of TARGET_MIRRORS) {
+    for (const mirrorRel of activeMirrors) {
       const mirrorDir = path.join(repoRoot, mirrorRel);
       fs.mkdirSync(mirrorDir, { recursive: true });
 
@@ -434,6 +625,7 @@ function main() {
       for (const oldSkill of Object.keys(prevManagedSkills)) {
         if (currentManagedSkills[oldSkill]) continue;
         const oldDir = path.join(mirrorDir, oldSkill);
+        assertContainedPath(mirrorDir, oldDir, `${mirrorRel}/${oldSkill}`);
         if (fs.existsSync(oldDir)) {
           fs.rmSync(oldDir, { recursive: true, force: true });
           removedManaged += 1;
@@ -444,6 +636,10 @@ function main() {
       for (const skillName of skillNames) {
         const srcSkillDir = path.join(sourceDir, skillName);
         const dstSkillDir = path.join(mirrorDir, skillName);
+        assertContainedPath(mirrorDir, dstSkillDir, `${mirrorRel}/${skillName}`);
+        if (fs.existsSync(dstSkillDir) && !fs.lstatSync(dstSkillDir).isDirectory()) {
+          fs.rmSync(dstSkillDir, { force: true });
+        }
         fs.mkdirSync(dstSkillDir, { recursive: true });
 
         const prevFiles = prevManagedSkills[skillName]?.files ?? {};
@@ -453,6 +649,7 @@ function main() {
         for (const oldRel of Object.keys(prevFiles)) {
           if (!currFiles[oldRel]) {
             const stalePath = path.join(dstSkillDir, oldRel);
+            assertContainedPath(dstSkillDir, stalePath, `${mirrorRel}/${skillName}/${oldRel}`);
             if (fs.existsSync(stalePath)) {
               fs.rmSync(stalePath, { force: true });
               removedManaged += 1;
@@ -465,6 +662,7 @@ function main() {
         for (const relFile of Object.keys(currFiles).sort()) {
           const srcFile = path.join(srcSkillDir, relFile);
           const dstFile = path.join(dstSkillDir, relFile);
+          assertContainedPath(dstSkillDir, dstFile, `${mirrorRel}/${skillName}/${relFile}`);
           fs.mkdirSync(path.dirname(dstFile), { recursive: true });
           fs.copyFileSync(srcFile, dstFile);
           copiedCount += 1;
@@ -485,32 +683,55 @@ function main() {
     }
 
     // 写入托管清单
-    const manifestJson = buildManifestJson(currentManagedSkills);
+    const manifestJson = buildManifestJson(activeMirrors, currentManagedSkills);
     fs.writeFileSync(manifestPath, manifestJson, "utf8");
 
     // 最终再确认零软链接
-    for (const mirrorRel of TARGET_MIRRORS) {
+    for (const mirrorRel of activeMirrors) {
       assertNoSymlinks(repoRoot, path.join(repoRoot, mirrorRel));
     }
 
     console.log(
-      `同步完成：共覆盖 ${TARGET_MIRRORS.length} 个工具镜像目录，写入 ${totalMirroredFiles} 个真实文件副本，并更新 .agents/skills/${MANIFEST_FILENAME}（零软链接）。`
+      `同步完成：共覆盖 ${activeMirrors.length} 个工具镜像目录，写入 ${totalMirroredFiles} 个真实文件副本，并更新 .agents/skills/${MANIFEST_FILENAME}（零软链接）。`
     );
   } catch (err) {
     console.error(`同步过程中出现错误，正在回滚至同步前状态：${err.message}`);
+    const rollbackErrors = [];
     for (const [mirrorRel, mirrorSnap] of Object.entries(memorySnapshot.mirrors)) {
       const mirrorDir = path.join(repoRoot, mirrorRel);
       for (const [skillName, skillSnap] of Object.entries(mirrorSnap.skills)) {
-        restoreDirContents(path.join(mirrorDir, skillName), skillSnap);
+        try {
+          restoreDirContentsSmart(repoRoot, path.join(mirrorDir, skillName), skillSnap);
+        } catch (rbErr) {
+          rollbackErrors.push(`${mirrorRel}/${skillName}: ${rbErr.message}`);
+        }
       }
-      if (!mirrorSnap.existed && fs.existsSync(mirrorDir) && fs.readdirSync(mirrorDir).length === 0) {
-        fs.rmdirSync(mirrorDir);
+      try {
+        if (!mirrorSnap.existed && fs.existsSync(mirrorDir) && fs.readdirSync(mirrorDir).length === 0) {
+          fs.rmdirSync(mirrorDir);
+        }
+        const parentDir = path.dirname(mirrorDir);
+        if (!mirrorSnap.parentExisted && fs.existsSync(parentDir) && fs.readdirSync(parentDir).length === 0) {
+          fs.rmdirSync(parentDir);
+        }
+      } catch (rbErr) {
+        rollbackErrors.push(`${mirrorRel}: ${rbErr.message}`);
       }
     }
-    if (memorySnapshot.manifestExisted && memorySnapshot.manifestRaw) {
-      fs.writeFileSync(manifestPath, memorySnapshot.manifestRaw);
-    } else if (!memorySnapshot.manifestExisted && fs.existsSync(manifestPath)) {
-      fs.rmSync(manifestPath, { force: true });
+    try {
+      if (memorySnapshot.manifestExisted && memorySnapshot.manifestRaw) {
+        fs.writeFileSync(manifestPath, memorySnapshot.manifestRaw);
+      } else if (!memorySnapshot.manifestExisted && fs.existsSync(manifestPath)) {
+        fs.rmSync(manifestPath, { force: true });
+      }
+    } catch (rbErr) {
+      rollbackErrors.push(`${MANIFEST_FILENAME}: ${rbErr.message}`);
+    }
+
+    if (rollbackErrors.length > 0) {
+      console.error(`回滚存在未完全恢复项：${rollbackErrors.join("；")}`);
+    } else {
+      console.error("已完成全量回滚：已写入的镜像目录与托管清单均已逐字节恢复至同步前状态。");
     }
     process.exit(1);
   }

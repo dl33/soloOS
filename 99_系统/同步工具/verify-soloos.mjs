@@ -5,11 +5,11 @@
  * 检查项（任一项失败即返回非零退出码）：
  *   1. 全仓零软链接检查；
  *   2. 6 个工具镜像目录与 `.agents/skills/` 托管清单逐字节一致（含 `.codebuddy/skills` 与 `.gemini/commands/*.toml`）；
- *   3. 真实 YAML 解析校验（调用 python3 + PyYAML yaml.safe_load 解析全部 .md/.mdc，模板替换占位符后真解析，且闭合 --- 后无空行）；
- *   4. 真实 `.base` 语法与字段类型校验（PyYAML 真解析 3 个看板，验证排除模板与示例参考、安全判空、待归档视图、无旧目录残留与 mcp 硬编码）；
+ *   3. 真实 YAML 解析校验（python3 + PyYAML UniqueKeyLoader 严格拒绝重复键，模板替换占位符后真解析，且闭合 --- 后无空行）；
+ *   4. 真实 `.base` 语法与严格字段类型校验（UniqueKeyLoader 真解析 3 个看板，强校验 filters/formulas/properties/views 类型与合法视图集合、排除模板与示例参考、安全判空、待归档视图、无旧目录残留与 mcp 硬编码）；
  *   5. 内部 `[[双链]]` 完整性检查（覆盖 00_关于我/ ～ 06_复盘与分析/ 及 99_系统/示例参考/，0 断链）；
  *   6. 第三方开源合规检查（LICENSE、NOTICE.md 含 OrbitOS 与 Steph Ango / kepano/obsidian-skills、两份完整许可文本均存在）；
- *   7. 发布包成品 ZIP 实测校验（真实解包校验 dist/soloOS-v1.1.zip 与 dist/soloOS-v1.1-student.zip）；
+ *   7. 发布包成品 ZIP 实测校验（真实解包检验 dist/soloOS-v1.1.zip 与 dist/soloOS-v1.1-student.zip，含包内 99_系统/... 引用路径存在性核对与学员包 mirrors 子集校验）；
  *   8. 隐私、个人痕迹、黑话清理与 AGENTS.md 体积预算扫描（全仓 ＋ 两份 ZIP 内容全量复扫）。
  *
  * 用法：
@@ -93,7 +93,6 @@ const STALE_V10_TOKENS = [
   "搭建我的soloOS个人大脑",
 ];
 
-// 动态拼接敏感词与禁用黑话词表，避免自检脚本自身触发全文检索误报
 const PERSONAL_TRACE_WORDS = [
   ["大", "师", "码"].join(""),
   ["城", "建"].join(""),
@@ -111,6 +110,30 @@ const BANNED_JARGON_WORDS = [
   ["（", "Actions", "）"].join(""),
   ["（", "Progress", "）"].join(""),
 ];
+
+const PY_UNIQUE_YAML_LOADER = `
+class UniqueKeyLoader(yaml.SafeLoader):
+    pass
+
+def _construct_mapping_unique(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_mapping_unique,
+)
+`;
 
 function parseArgs(argv) {
   let repoRoot = DEFAULT_REPO_ROOT;
@@ -147,7 +170,9 @@ function runPythonJson(pythonCode, payloadObj) {
     throw new Error(`调用 python3 失败：${res.error.message}`);
   }
   if (res.status !== 0) {
-    throw new Error(`python3 执行失败（exit ${res.status}）：${(res.stderr || res.stdout || "").trim()}`);
+    throw new Error(
+      `python3 执行失败（exit ${res.status}）：${(res.stderr || res.stdout || "").trim()}`
+    );
   }
   try {
     return JSON.parse(res.stdout);
@@ -234,14 +259,12 @@ function check2MirrorParity(repoRoot) {
     return { ok: false, detail: "托管清单 managedSkills 为空" };
   }
 
-  // 检查 13 个核心技能均在托管清单中
   for (const coreSkill of EXPECTED_CORE_SKILLS) {
     if (!managedSkills[coreSkill]) {
       errors.push(`托管清单缺少内置核心技能 ${coreSkill}`);
     }
   }
 
-  // 检查 .agents/skills/ 实际技能目录与托管清单完全对齐且哈希一致
   const actualSkillDirs = fs
     .readdirSync(sourceDir)
     .filter((n) => !n.startsWith(".") && fs.lstatSync(path.join(sourceDir, n)).isDirectory())
@@ -276,7 +299,6 @@ function check2MirrorParity(repoRoot) {
     }
   }
 
-  // 逐字节比对 6 个工具镜像目录中全部托管技能文件（允许存在用户自装非托管技能）
   for (const mirrorRel of MIRROR_DIRS) {
     const mirrorDir = path.join(repoRoot, mirrorRel);
     if (!fs.existsSync(mirrorDir)) {
@@ -305,7 +327,6 @@ function check2MirrorParity(repoRoot) {
     }
   }
 
-  // 检查 8 个 .gemini/commands/*.toml 快捷命令存在且指向合法技能
   for (const cmdName of EXPECTED_GEMINI_COMMANDS) {
     const cmdRel = `.gemini/commands/${cmdName}.toml`;
     const cmdAbs = path.join(repoRoot, cmdRel);
@@ -377,15 +398,16 @@ function check3RealYamlFrontmatter(repoRoot, tree) {
     yamlItems.push({ rel, yamlText: fmText });
   }
 
-  // 使用 python3 + PyYAML yaml.safe_load 真解析全部 YAML frontmatter
+  // 使用 python3 + UniqueKeyLoader 真解析全部 YAML frontmatter（严格拒绝重复键）
   const pyCode = `
 import json, sys, yaml
+${PY_UNIQUE_YAML_LOADER}
 items = json.load(sys.stdin)
 errs = []
 for item in items:
     rel = item["rel"]
     try:
-        parsed = yaml.safe_load(item["yamlText"])
+        parsed = yaml.load(item["yamlText"], Loader=UniqueKeyLoader)
     except Exception as exc:
         errs.append(f"{rel}：PyYAML 解析失败：{exc}")
         continue
@@ -396,7 +418,6 @@ print(json.dumps({"errors": errs}, ensure_ascii=False))
   const pyRes = runPythonJson(pyCode, yamlItems);
   errors.push(...pyRes.errors);
 
-  // 顺带校验全仓所有 .json 文件合法性
   let jsonChecked = 0;
   for (const rel of tree.files) {
     if (!rel.endsWith(".json")) continue;
@@ -413,7 +434,7 @@ print(json.dumps({"errors": errs}, ensure_ascii=False))
   }
   return {
     ok: true,
-    detail: `PyYAML 真解析 ${yamlItems.length} 个含 frontmatter 的 .md/.mdc（含 ${templateRenderedCount} 份渲染后模板）全部合法且闭合 --- 后无空行；校验 ${jsonChecked} 个 .json 全部合法`,
+    detail: `UniqueKeyLoader 真解析 ${yamlItems.length} 个含 frontmatter 的 .md/.mdc（含 ${templateRenderedCount} 份渲染后模板）无语法错/无重复键/无多余空行；校验 ${jsonChecked} 个 .json 全部合法`,
   };
 }
 
@@ -438,9 +459,14 @@ function check4RealBases(repoRoot, tree) {
 
   const pyCode = `
 import json, re, sys, yaml
+${PY_UNIQUE_YAML_LOADER}
 
 items = json.load(sys.stdin)
 errs = []
+
+ALLOWED_VIEW_TYPES = {"table", "cards", "list", "map"}
+ALLOWED_FILTER_KEYS = {"and", "or", "not"}
+ALLOWED_DIRECTIONS = {"ASC", "DESC"}
 
 def collect_strings(obj):
     out = []
@@ -453,6 +479,27 @@ def collect_strings(obj):
         for v in obj.values():
             out.extend(collect_strings(v))
     return out
+
+def validate_filter_node(node, path_label):
+    if isinstance(node, str):
+        if not node.strip():
+            errs.append(f"{path_label} 不可为空字符串")
+        return
+    if isinstance(node, dict):
+        if len(node) == 0:
+            errs.append(f"{path_label} 不可为空对象")
+            return
+        for k, v in node.items():
+            if k not in ALLOWED_FILTER_KEYS:
+                errs.append(f"{path_label} 包含非法过滤逻辑键 {k!r}（仅允许 and/or/not）")
+                continue
+            if not isinstance(v, list) or len(v) == 0:
+                errs.append(f"{path_label}.{k} 必须为非空列表")
+                continue
+            for idx, sub in enumerate(v):
+                validate_filter_node(sub, f"{path_label}.{k}[{idx}]")
+        return
+    errs.append(f"{path_label} 必须为非空 dict 或 str（实际：{type(node).__name__}）")
 
 def has_not_folder(filter_obj, folder_name):
     if isinstance(filter_obj, dict):
@@ -476,7 +523,7 @@ for item in items:
     rel = item["rel"]
     content = item["content"]
     try:
-        data = yaml.safe_load(content)
+        data = yaml.load(content, Loader=UniqueKeyLoader)
     except Exception as exc:
         errs.append(f"{rel}：PyYAML 解析失败：{exc}")
         continue
@@ -487,13 +534,81 @@ for item in items:
     for req_key in ("filters", "formulas", "properties", "views"):
         if req_key not in data:
             errs.append(f"{rel}：缺少必要顶层字段 {req_key}")
+
+    # 严格类型校验：filters
+    if "filters" in data:
+        validate_filter_node(data["filters"], f"{rel}:filters")
+
+    # 严格类型校验：formulas（必须为 dict 且键值均为非空 str）
+    formulas = data.get("formulas")
+    if not isinstance(formulas, dict):
+        errs.append(f"{rel}：formulas 必须为 dict（实际：{type(formulas).__name__}）")
+    else:
+        for fk, fv in formulas.items():
+            if not isinstance(fk, str) or not fk.strip():
+                errs.append(f"{rel}：formulas 存在非法键 {fk!r}")
+            if not isinstance(fv, str) or not fv.strip():
+                errs.append(f"{rel}：formulas.{fk} 值必须为非空 str（实际：{type(fv).__name__}）")
+
+    # 严格类型校验：properties（必须为 dict 且每个值均为 dict）
+    properties = data.get("properties")
+    if not isinstance(properties, dict):
+        errs.append(f"{rel}：properties 必须为 dict（实际：{type(properties).__name__}）")
+    else:
+        for pk, pv in properties.items():
+            if not isinstance(pk, str) or not pk.strip():
+                errs.append(f"{rel}：properties 存在非法键 {pk!r}")
+            if not isinstance(pv, dict):
+                errs.append(f"{rel}：properties.{pk} 值必须为 dict（实际：{type(pv).__name__}）")
+
+    # 严格类型校验：views（必须为非空 list，严格校验 type/name/order/groupBy/sort/filters/columnSize）
     views = data.get("views")
     if not isinstance(views, list) or len(views) == 0:
-        errs.append(f"{rel}：views 必须为非空列表")
+        errs.append(f"{rel}：views 必须为非空 list")
     else:
         for idx, v in enumerate(views):
-            if not isinstance(v, dict) or not v.get("type") or not v.get("name"):
-                errs.append(f"{rel}：views[{idx}] 缺少 type 或 name")
+            vpath = f"{rel}:views[{idx}]"
+            if not isinstance(v, dict):
+                errs.append(f"{vpath} 必须为 dict")
+                continue
+            vtype = v.get("type")
+            if not isinstance(vtype, str) or vtype not in ALLOWED_VIEW_TYPES:
+                errs.append(
+                    f"{vpath}.type 非法（实际：{vtype!r}，仅允许 {sorted(ALLOWED_VIEW_TYPES)}）"
+                )
+            vname = v.get("name")
+            if not isinstance(vname, str) or not vname.strip():
+                errs.append(f"{vpath}.name 必须为非空 str")
+            if "filters" in v:
+                validate_filter_node(v["filters"], f"{vpath}.filters")
+            if "order" in v:
+                order = v["order"]
+                if not isinstance(order, list) or len(order) == 0 or not all(isinstance(x, str) and x.strip() for x in order):
+                    errs.append(f"{vpath}.order 必须为非空 list[str]")
+            if "groupBy" in v:
+                gb = v["groupBy"]
+                if not isinstance(gb, dict) or not isinstance(gb.get("property"), str) or not gb["property"].strip():
+                    errs.append(f"{vpath}.groupBy 必须为含非空 property(str) 的 dict")
+                elif "direction" in gb and gb["direction"] not in ALLOWED_DIRECTIONS:
+                    errs.append(f"{vpath}.groupBy.direction 非法（仅允许 ASC/DESC）")
+            if "sort" in v:
+                sort_list = v["sort"]
+                if not isinstance(sort_list, list):
+                    errs.append(f"{vpath}.sort 必须为 list")
+                else:
+                    for sidx, sitem in enumerate(sort_list):
+                        if not isinstance(sitem, dict) or not isinstance(sitem.get("property"), str) or not sitem["property"].strip():
+                            errs.append(f"{vpath}.sort[{sidx}] 必须为含非空 property(str) 的 dict")
+                        elif "direction" in sitem and sitem["direction"] not in ALLOWED_DIRECTIONS:
+                            errs.append(f"{vpath}.sort[{sidx}].direction 非法（仅允许 ASC/DESC）")
+            if "columnSize" in v:
+                cs = v["columnSize"]
+                if not isinstance(cs, dict):
+                    errs.append(f"{vpath}.columnSize 必须为 dict")
+                else:
+                    for ck, cv in cs.items():
+                        if not isinstance(ck, str) or isinstance(cv, bool) or not isinstance(cv, (int, float)) or cv <= 0:
+                            errs.append(f"{vpath}.columnSize.{ck} 必须为正数")
 
     # 检查排除 99_系统/模板 与 99_系统/示例参考
     if not has_not_folder(data.get("filters"), "99_系统/模板"):
@@ -521,7 +636,6 @@ print(json.dumps({"errors": errs}, ensure_ascii=False))
   const pyRes = runPythonJson(pyCode, basePayload);
   errors.push(...pyRes.errors);
 
-  // 检查全仓 .base 与 .md（除第三方许可外）无旧版 OrbitOS 目录残留及已删除旧文件残留引用
   for (const rel of tree.files) {
     if (!rel.endsWith(".base") && !rel.endsWith(".md") && !rel.endsWith(".mdc")) continue;
     if (rel.startsWith("99_系统/第三方许可/")) continue;
@@ -543,7 +657,7 @@ print(json.dumps({"errors": errs}, ensure_ascii=False))
   }
   return {
     ok: true,
-    detail: `PyYAML 真解析 ${baseFiles.length} 个 .base 看板全部合法（排除模板与示例参考、安全判空、含待归档视图、0 旧目录与 mcp 残留）`,
+    detail: `UniqueKeyLoader 真解析 ${baseFiles.length} 个 .base 看板全部合法（类型与视图集合强校验、排除模板与示例参考、安全判空、含待归档视图、0 旧目录与 mcp 残留）`,
   };
 }
 
@@ -638,14 +752,16 @@ function check7ReleaseZips(repoRoot) {
   const studentZip = path.join(repoRoot, "dist", "soloOS-v1.1-student.zip");
 
   const pyCode = `
-import json, sys, zipfile, yaml
+import json, re, sys, zipfile, yaml
 from pathlib import Path
+${PY_UNIQUE_YAML_LOADER}
 
 cfg = json.load(sys.stdin)
 errs = []
 summary = []
 
 TEXT_EXTS = {".md", ".mdc", ".base", ".txt", ".json", ".toml", ".mjs", ".js", ".py", ".yml", ".yaml", ".gitignore"}
+CONCRETE_REF_EXTS = (".md", ".mjs", ".py", ".json", ".base", ".toml", ".txt")
 CLEAN_ONLY_GITKEEP_DIRS = [
     "soloOS/01_随手记/",
     "soloOS/02_每日记录/",
@@ -661,6 +777,8 @@ STUDENT_FORBIDDEN_PREFIXES = [
     "soloOS/.cursor/",
     "soloOS/CLAUDE.md",
     "soloOS/GEMINI.md",
+    "soloOS/99_系统/同步工具/build-release-zip.py",
+    "soloOS/99_系统/同步工具/verify-soloos.mjs",
 ]
 OPEN_REQUIRED_PREFIXES = [
     "soloOS/.claude/skills/",
@@ -674,6 +792,9 @@ OPEN_REQUIRED_PREFIXES = [
     "soloOS/.obsidian/templates.json",
     "soloOS/00_先点我开始.md",
     "soloOS/99_系统/对话版快捷包/豆包与网页大模型快捷卡.md",
+    "soloOS/99_系统/同步工具/sync-agents.mjs",
+    "soloOS/99_系统/同步工具/build-release-zip.py",
+    "soloOS/99_系统/同步工具/verify-soloos.mjs",
 ]
 STUDENT_REQUIRED_PREFIXES = [
     "soloOS/00_先点我开始.md",
@@ -682,6 +803,7 @@ STUDENT_REQUIRED_PREFIXES = [
     "soloOS/.agents/skills/",
     "soloOS/.workbuddy/skills/",
     "soloOS/.codebuddy/skills/",
+    "soloOS/99_系统/同步工具/sync-agents.mjs",
     "soloOS/99_系统/对话版快捷包/豆包与网页大模型快捷卡.md",
 ]
 COMMON_REQUIRED_LICENSES = [
@@ -690,6 +812,8 @@ COMMON_REQUIRED_LICENSES = [
     "soloOS/99_系统/第三方许可/OrbitOS-LICENSE.txt",
     "soloOS/99_系统/第三方许可/obsidian-skills-LICENSE.txt",
 ]
+
+ref_pattern = re.compile(r'99_系统/[^\\s\\x60"\\x27()（）\\[\\]，。；：、]+')
 
 for spec in cfg["zips"]:
     label = spec["label"]
@@ -729,7 +853,6 @@ for spec in cfg["zips"]:
                 if not fn.isascii() and (zi.flag_bits & 0x800) == 0:
                     errs.append(f"{label}：非 ASCII 文件名缺少 UTF-8 标志（0x800）：{fn}")
 
-                # 校验文本文件 UTF-8 无 BOM、无 CRLF
                 base_name = parts[-1]
                 ext = Path(base_name).suffix.lower()
                 if not fn.endswith("/") and (ext in TEXT_EXTS or base_name in {"LICENSE", ".gitignore"}):
@@ -739,12 +862,10 @@ for spec in cfg["zips"]:
                     if b"\\r\\n" in raw:
                         errs.append(f"{label}：文件含 CRLF 换行：{fn}")
 
-            # 校验必备第三方许可
             for req in COMMON_REQUIRED_LICENSES:
                 if req not in name_set:
                     errs.append(f"{label}：缺少许可文件 {req}")
 
-            # 校验 00_关于我/关于我.md 为 status: uninitialized
             prof_arc = "soloOS/00_关于我/关于我.md"
             if prof_arc not in name_set:
                 errs.append(f"{label}：缺少 {prof_arc}")
@@ -755,16 +876,35 @@ for spec in cfg["zips"]:
                 if close_idx == -1:
                     errs.append(f"{label}：{prof_arc} 缺少合法 frontmatter")
                 else:
-                    fm = yaml.safe_load("\\n".join(lines[1:close_idx]))
+                    fm = yaml.load("\\n".join(lines[1:close_idx]), Loader=UniqueKeyLoader)
                     if not isinstance(fm, dict) or fm.get("status") != "uninitialized":
                         errs.append(f"{label}：{prof_arc} 状态不是 uninitialized（实际：{fm.get('status') if isinstance(fm, dict) else fm}）")
 
-            # 校验日常目录无假示例混入（仅允许 .gitkeep）
             for clean_dir in CLEAN_ONLY_GITKEEP_DIRS:
                 in_dir = [n for n in names if n.startswith(clean_dir) and not n.endswith("/")]
                 bad_examples = [n for n in in_dir if not n.endswith("/.gitkeep")]
                 if bad_examples:
                     errs.append(f"{label}：{clean_dir} 混入非 .gitkeep 文件：{', '.join(bad_examples)}")
+
+            # 校验包内 AGENTS.md、CODEBUDDY.md、00_先点我开始.md、.agents/skills/*/SKILL.md 显式引用的 99_系统/... 文件均在包内真实存在
+            ref_checked_count = 0
+            for fn in sorted(names):
+                if not (
+                    fn in {"soloOS/AGENTS.md", "soloOS/CODEBUDDY.md", "soloOS/00_先点我开始.md"}
+                    or (fn.startswith("soloOS/.agents/skills/") and fn.endswith("/SKILL.md"))
+                ):
+                    continue
+                content = zf.read(fn).decode("utf-8")
+                for m in ref_pattern.finditer(content):
+                    ref = m.group(0).rstrip(".,;:")
+                    if any(tok in ref for tok in ("<", ">", "YYYY", "xxx", "*")):
+                        continue
+                    if not ref.endswith(CONCRETE_REF_EXTS):
+                        continue
+                    ref_checked_count += 1
+                    target_arc = f"soloOS/{ref}"
+                    if target_arc not in name_set:
+                        errs.append(f"{label}：{fn} 引用了包内不存在的文件路径 {ref}")
 
             if mode == "open":
                 for pref in OPEN_REQUIRED_PREFIXES:
@@ -778,8 +918,14 @@ for spec in cfg["zips"]:
                     leaked = [n for n in names if n == forb or n.startswith(forb)]
                     if leaked:
                         errs.append(f"{label}：学员版未隐藏开发工具噪音：{leaked[0]}")
+                # 校验学员包托管清单 mirrors 为精确 2 镜像子集
+                m_arc = "soloOS/.agents/skills/.soloos-managed.json"
+                if m_arc in name_set:
+                    m_obj = json.loads(zf.read(m_arc).decode("utf-8"))
+                    if m_obj.get("mirrors") != [".codebuddy/skills", ".workbuddy/skills"]:
+                        errs.append(f"{label}：学员包 mirrors 不是精确双目录子集（实际：{m_obj.get('mirrors')}）")
 
-            summary.append(f"{label}（{len(infos)} 文件 / {zip_path.stat().st_size:,} 字节）")
+            summary.append(f"{label}（{len(infos)} 文件 / {zip_path.stat().st_size:,} 字节 / 校验引用 {ref_checked_count} 处）")
     except Exception as exc:
         errs.append(f"{label}：解包校验异常：{exc}")
 
@@ -798,7 +944,7 @@ print(json.dumps({"errors": errs, "summary": summary}, ensure_ascii=False))
   }
   return {
     ok: true,
-    detail: `实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、UTF-8 标志完备、uninitialized、无假示例）`,
+    detail: `实测解包通过：${pyRes.summary.join(" ＋ ")}（0 软链接、0 .env、0 初始备份、UTF-8 标志完备、uninitialized、无假示例、包内引用路径 100% 存在）`,
   };
 }
 
@@ -840,14 +986,14 @@ function scanTextForIssues(label, text, hits) {
 function check8PrivacyJargonAndBudget(repoRoot, tree) {
   const hits = [];
 
-  // 1. 检查 AGENTS.md 行数 <= 65、体积 <= 4.5 KB (4608 字节)
   const agentsPath = path.join(repoRoot, "AGENTS.md");
   let agentsInfo = "";
   if (!fs.existsSync(agentsPath)) {
     hits.push("缺少根目录 AGENTS.md");
   } else {
     const rawBuf = fs.readFileSync(agentsPath);
-    const lineCount = rawBuf.toString("utf8").replace(/\r\n/g, "\n").split("\n").length - (rawBuf.toString("utf8").endsWith("\n") ? 1 : 0);
+    const text = rawBuf.toString("utf8");
+    const lineCount = text.replace(/\r\n/g, "\n").split("\n").length - (text.endsWith("\n") ? 1 : 0);
     const byteCount = rawBuf.length;
     agentsInfo = `AGENTS.md ${lineCount} 行 / ${(byteCount / 1024).toFixed(2)} KB`;
     if (lineCount > 65) {
@@ -858,7 +1004,6 @@ function check8PrivacyJargonAndBudget(repoRoot, tree) {
     }
   }
 
-  // 2. 全仓文本文件扫描
   const textExts = new Set([
     ".md",
     ".mdc",
@@ -883,7 +1028,6 @@ function check8PrivacyJargonAndBudget(repoRoot, tree) {
     scanTextForIssues(rel, content, hits);
   }
 
-  // 3. 两份成品 ZIP 内部全部文本文件复扫
   const pyCode = `
 import json, sys, zipfile
 from pathlib import Path
@@ -934,11 +1078,11 @@ function main() {
   const checks = [
     ["1. 零软链接检查", check1ZeroSymlinks(tree)],
     ["2. 6 镜像与托管清单一致性", check2MirrorParity(repoRoot)],
-    ["3. PyYAML Frontmatter 真解析", check3RealYamlFrontmatter(repoRoot, tree)],
-    ["4. PyYAML .base 语法与类型校验", check4RealBases(repoRoot, tree)],
+    ["3. UniqueKeyLoader Frontmatter 真解析", check3RealYamlFrontmatter(repoRoot, tree)],
+    ["4. UniqueKeyLoader .base 语法与类型校验", check4RealBases(repoRoot, tree)],
     ["5. 内部 [[双链]] 完整性", check5Wikilinks(repoRoot, tree)],
     ["6. 第三方开源合规检查", check6OpenSourceCompliance(repoRoot)],
-    ["7. 两份成品 ZIP 解包实测", check7ReleaseZips(repoRoot)],
+    ["7. 两份成品 ZIP 解包与包内引用实测", check7ReleaseZips(repoRoot)],
     ["8. 隐私、黑话与体积预算复扫", check8PrivacyJargonAndBudget(repoRoot, tree)],
   ];
 

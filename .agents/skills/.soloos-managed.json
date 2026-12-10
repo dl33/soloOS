@@ -27,7 +27,7 @@
     },
     "init-solo-os": {
       "files": {
-        "SKILL.md": "4204f7b1933d511f5d80207c1b8e04fc9e33f85d6d901290f2020233c59a0143"
+        "SKILL.md": "005be8b25033ba448d8cfa5f04e64c9aca608e9cc4060207ff4628d97e58e145"
       }
     },
     "json-canvas": {
@@ -42,7 +42,7 @@
     },
     "manage-plugins": {
       "files": {
-        "SKILL.md": "3e459227f9c11c85d42fc37930c51de53107f63a0f3836c2b672f59652ad85af"
+        "SKILL.md": "84365424c8df4fe70172314d42d4d812cdffc46fec3d21ce921daacbe1344de1"
       }
     },
     "obsidian-bases": {

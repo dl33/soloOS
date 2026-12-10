@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-build-release-zip.py — soloOS V1.1 严格发布白名单打包脚本（零软链接、防隐私误打包）
+build-release-zip.py — soloOS V1.1 严格发布白名单打包脚本（零软链接、防隐私与个性化残留安全门）
 
 默认单次运行同时生成两份发布成品包：
-  1. dist/soloOS-v1.1.zip          （开源母仓完整版：含 6 大工具镜像、.gemini/commands、.obsidian、同步工具等）
+  1. dist/soloOS-v1.1.zip          （开源母仓完整版：含 6 大工具镜像、.gemini/commands、.obsidian、全部同步/打包/自检工具等）
   2. dist/soloOS-v1.1-student.zip  （干净学员版：保留 00_先点我开始.md、AGENTS.md、CODEBUDDY.md、
-                                    .agents/.workbuddy/.codebuddy 技能、豆包快捷卡、第三方许可与干净开箱目录，
-                                    隐藏 .claude/.codex/.gemini/.trae/.cursor/CLAUDE.md/GEMINI.md 等开发工具噪音）
+                                    .agents/.workbuddy/.codebuddy 技能、零依赖 sync-agents.mjs、豆包快捷卡、第三方许可与干净开箱目录，
+                                    隐藏 .claude/.codex/.gemini/.trae/.cursor/CLAUDE.md/GEMINI.md 及构建/自检开发脚本）
 
 支持按课程预装扩展包：
   python3 99_系统/同步工具/build-release-zip.py --mode student --pack 课程扩展包模板
@@ -14,7 +14,7 @@ build-release-zip.py — soloOS V1.1 严格发布白名单打包脚本（零软�
 安全红线：
   - 仅使用显式发布白名单，绝不做黑名单全仓扫描；
   - 彻底排除 .env*、99_系统/初始备份/、用户个人笔记、.git/、dist/、node_modules/、.obsidian/workspace*、.obsidian/cache；
-  - 打包前强制校验 00_关于我/关于我.md 的 frontmatter 为 status: uninitialized，已初始化（status: active）立即报错中止；
+  - 打包前使用 UniqueKeyLoader 严查 YAML 重复键，并全量检验 00_关于我/（关于我/协作偏好/已启用扩展包）与豆包状态接力卡均处于干净未初始化占位态、无隐私/个人化残留；
   - 所有文本文件统一 UTF-8 无 BOM、LF 换行；所有非 ASCII 文件名显式带 UTF-8 标志位（0x800）；零软链接。
 """
 
@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import zipfile
 from datetime import date
@@ -136,10 +137,14 @@ DOUBAO_SHORTCUT_FILES = [
     "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md",
 ]
 
-SYNC_TOOL_FILES = [
+OPEN_SYNC_TOOL_FILES = [
     "99_系统/同步工具/sync-agents.mjs",
     "99_系统/同步工具/build-release-zip.py",
     "99_系统/同步工具/verify-soloos.mjs",
+]
+
+STUDENT_SYNC_TOOL_FILES = [
+    "99_系统/同步工具/sync-agents.mjs",
 ]
 
 THIRD_PARTY_LICENSE_FILES = [
@@ -196,6 +201,93 @@ FORBIDDEN_PATH_TOKENS = (
     ".obsidian/cache",
 )
 
+PRIVACY_PATTERNS = [
+    ("API 密钥（sk-）", re.compile(r"\bsk-[A-Za-z0-9]{16,}\b")),
+    ("GitHub Token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("Slack Token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("AWS Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("私钥块", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("中国大陆手机号", re.compile(r"(?<![0-9])1[3-9]\d{9}(?![0-9])")),
+    (
+        "18 位身份证号",
+        re.compile(
+            r"(?<![0-9])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9])"
+        ),
+    ),
+    (
+        "疑似个人邮箱",
+        re.compile(
+            r"\b[A-Za-z0-9._%+-]+@(?!example\.com\b|users\.noreply\.github\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+        ),
+    ),
+]
+
+PERSONAL_TRACE_WORDS = [
+    "".join(["大", "师", "码"]),
+    "".join(["城", "建"]),
+    "".join(["小", "陆"]),
+    "".join(["宝", "山"]),
+]
+
+
+class UniqueKeyLoader(yaml.SafeLoader):
+    """严格拒绝重复 YAML 键的安全加载器。"""
+
+
+def _construct_mapping_unique(loader: UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"发现重复 YAML 键 {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_mapping_unique,
+)
+
+
+def parse_frontmatter_unique(text: str, rel_posix: str) -> tuple[dict, str]:
+    lines = text.split("\n")
+    if not lines or lines[0] != "---":
+        raise RuntimeError(f"防隐私安全门中止：{rel_posix} 缺少合法 YAML frontmatter")
+    close_idx = -1
+    for idx in range(1, len(lines)):
+        if lines[idx] == "---":
+            close_idx = idx
+            break
+    if close_idx == -1:
+        raise RuntimeError(f"防隐私安全门中止：{rel_posix} frontmatter 未闭合")
+
+    fm_text = "\n".join(lines[1:close_idx])
+    try:
+        fm = yaml.load(fm_text, Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise RuntimeError(f"防隐私安全门中止：{rel_posix} YAML 解析失败（含重复键拦截）：{exc}") from exc
+
+    if not isinstance(fm, dict) or not fm:
+        raise RuntimeError(f"防隐私安全门中止：{rel_posix} frontmatter 不是非空键值映射")
+
+    body = "\n".join(lines[close_idx + 1 :])
+    return fm, body
+
+
+def scan_privacy_residual(text: str, rel_posix: str) -> None:
+    for label, pattern in PRIVACY_PATTERNS:
+        if pattern.search(text):
+            raise RuntimeError(f"防隐私安全门中止：{rel_posix} 命中敏感隐私信息（{label}）")
+    for word in PERSONAL_TRACE_WORDS:
+        if word in text:
+            raise RuntimeError(f"防隐私安全门中止：{rel_posix} 命中个人痕迹词（{word}）")
+
 
 def assert_no_symlink_chain(repo_root: Path, rel_posix: str) -> Path:
     parts = Path(rel_posix).parts
@@ -236,36 +328,83 @@ def read_normalized_bytes(abs_path: Path, rel_posix: str) -> bytes:
     return raw
 
 
-def verify_profile_uninitialized(repo_root: Path) -> None:
+def verify_clean_release_state(repo_root: Path) -> None:
+    # 1. 校验 00_关于我/关于我.md（UniqueKeyLoader 防重复 status + 占位正文校验）
     profile_rel = "00_关于我/关于我.md"
-    profile_path = assert_no_symlink_chain(repo_root, profile_rel)
-    text = read_normalized_bytes(profile_path, profile_rel).decode("utf-8")
-    lines = text.split("\n")
-    if not lines or lines[0] != "---":
-        raise RuntimeError("防隐私安全门中止：00_关于我/关于我.md 缺少合法 YAML frontmatter")
-    close_idx = -1
-    for idx in range(1, len(lines)):
-        if lines[idx] == "---":
-            close_idx = idx
-            break
-    if close_idx == -1:
-        raise RuntimeError("防隐私安全门中止：00_关于我/关于我.md frontmatter 未闭合")
-
-    fm_text = "\n".join(lines[1:close_idx])
-    try:
-        fm = yaml.safe_load(fm_text)
-    except yaml.YAMLError as exc:
-        raise RuntimeError(f"防隐私安全门中止：00_关于我/关于我.md YAML 解析失败：{exc}") from exc
-
-    if not isinstance(fm, dict):
-        raise RuntimeError("防隐私安全门中止：00_关于我/关于我.md frontmatter 不是键值对象")
-
-    status = fm.get("status")
+    profile_text = read_normalized_bytes(
+        assert_no_symlink_chain(repo_root, profile_rel), profile_rel
+    ).decode("utf-8")
+    profile_fm, profile_body = parse_frontmatter_unique(profile_text, profile_rel)
+    status = profile_fm.get("status")
     if status != "uninitialized":
         raise RuntimeError(
-            f"防隐私安全门中止：检测到 00_关于我/关于我.md 为 status: {status!r}（非 uninitialized），"
-            "拒绝将已初始化的个人档案打进发布包！请先还原为干净占位档案后再打包。"
+            f"防隐私安全门中止：检测到 {profile_rel} 为 status: {status!r}（非 uninitialized），"
+            "拒绝将已初始化的个人档案打进发布包！"
         )
+    if "未初始化" not in profile_body or profile_body.count("（待初始化") < 2:
+        raise RuntimeError(
+            f"防隐私安全门中止：{profile_rel} 正文缺少未初始化占位标识（（待初始化），疑似已填入个人信息！"
+        )
+    scan_privacy_residual(profile_text, profile_rel)
+
+    # 2. 校验 00_关于我/协作偏好.md（UniqueKeyLoader + 默认占位校验）
+    pref_rel = "00_关于我/协作偏好.md"
+    pref_text = read_normalized_bytes(
+        assert_no_symlink_chain(repo_root, pref_rel), pref_rel
+    ).decode("utf-8")
+    pref_fm, pref_body = parse_frontmatter_unique(pref_text, pref_rel)
+    if pref_fm.get("type") != "preference":
+        raise RuntimeError(f"防隐私安全门中止：{pref_rel} frontmatter type 必须为 preference")
+    if "直接称呼「你」（可改为你喜欢的称呼）" not in pref_body or (
+        "（待补充" not in pref_body and "（待初始化" not in pref_body
+    ):
+        raise RuntimeError(
+            f"防隐私安全门中止：{pref_rel} 疑似已被个性化改写，缺少默认占位标识，拒绝打包！"
+        )
+    scan_privacy_residual(pref_text, pref_rel)
+
+    # 3. 校验 00_关于我/已启用扩展包.md（「当前已启用」表格仍为未启用占位行）
+    reg_rel = "00_关于我/已启用扩展包.md"
+    reg_text = read_normalized_bytes(
+        assert_no_symlink_chain(repo_root, reg_rel), reg_rel
+    ).decode("utf-8")
+    reg_fm, reg_body = parse_frontmatter_unique(reg_text, reg_rel)
+    if reg_fm.get("type") != "registry":
+        raise RuntimeError(f"防隐私安全门中止：{reg_rel} frontmatter type 必须为 registry")
+    enabled_match = re.search(r"## 当前已启用\s*\n([\s\S]*?)(?:\n## |\Z)", reg_body)
+    if not enabled_match:
+        raise RuntimeError(f"防隐私安全门中止：{reg_rel} 缺少「## 当前已启用」表格区块")
+    table_rows = [
+        line.strip()
+        for line in enabled_match.group(1).splitlines()
+        if line.strip().startswith("|")
+    ]
+    data_rows = table_rows[2:] if len(table_rows) >= 2 else []
+    expected_placeholder = "| （暂未启用任何扩展包） | — | — | 按需安装，保持主干轻巧 | — |"
+    if data_rows != [expected_placeholder]:
+        raise RuntimeError(
+            f"防隐私安全门中止：{reg_rel}「当前已启用」区块不是干净占位行（实际：{data_rows}），拒绝打包！"
+        )
+    scan_privacy_residual(reg_text, reg_rel)
+
+    # 4. 校验 99_系统/对话版快捷包/豆包与网页大模型快捷卡.md 顶部状态接力卡仍为未初始化占位态
+    doubao_rel = "99_系统/对话版快捷包/豆包与网页大模型快捷卡.md"
+    doubao_text = read_normalized_bytes(
+        assert_no_symlink_chain(repo_root, doubao_rel), doubao_rel
+    ).decode("utf-8")
+    card_match = re.search(
+        r"## 我的状态接力卡[^\n]*\n+```[^\n]*\n([\s\S]*?)\n```", doubao_text
+    )
+    if not card_match:
+        raise RuntimeError(f"防隐私安全门中止：{doubao_rel} 缺少顶部「我的状态接力卡」区块")
+    card_block = card_match.group(1)
+    for marker in ("尚未初始化", "（填写最近 1～2 件要紧事）", "（暂无）"):
+        if marker not in card_block:
+            raise RuntimeError(
+                f"防隐私安全门中止：{doubao_rel} 状态接力卡缺少未初始化占位符「{marker}」，"
+                "疑似已被写入个人信息，拒绝打包！"
+            )
+    scan_privacy_residual(doubao_text, doubao_rel)
 
 
 def load_managed_manifest(repo_root: Path) -> dict:
@@ -369,14 +508,12 @@ def apply_course_pack(
         updated_managed["managedSkills"][skill_name] = {"files": dict(sorted(skill_files_map.items()))}
         skill_names_added.append(skill_name)
 
-    # 更新包内托管清单（按当前模式镜像列表与排序键输出）
     updated_managed["mirrors"] = list(mirrors)
     updated_managed["managedSkills"] = dict(sorted(updated_managed["managedSkills"].items()))
     entries[f".agents/skills/{MANIFEST_FILENAME}"] = (
         json.dumps(updated_managed, ensure_ascii=False, indent=2) + "\n"
     ).encode("utf-8")
 
-    # 预置配套模板到 99_系统/模板/
     for tmpl_rel in pack_meta.get("templates") or []:
         abs_t = pack_dir / tmpl_rel
         if abs_t.is_symlink() or not abs_t.is_file():
@@ -385,7 +522,6 @@ def apply_course_pack(
         assert_safe_arcname(dst_rel)
         entries[dst_rel] = read_normalized_bytes(abs_t, abs_t.relative_to(repo_root).as_posix())
 
-    # 预置脱敏练习样例、分课验货单、本课豆包复制卡到 99_系统/课程预装/<pack_name>/
     course_dir = f"99_系统/课程预装/{pack_name}"
     for sample_rel in pack_meta.get("samples") or []:
         abs_s = pack_dir / sample_rel
@@ -406,7 +542,6 @@ def apply_course_pack(
         assert_safe_arcname(dst_rel)
         entries[dst_rel] = read_normalized_bytes(abs_e, abs_e.relative_to(repo_root).as_posix())
 
-    # 同步更新包内 00_关于我/已启用扩展包.md，标明已预装该课程包
     reg_rel = "00_关于我/已启用扩展包.md"
     reg_text = entries[reg_rel].decode("utf-8")
     today_str = date.today().isoformat()
@@ -433,13 +568,13 @@ def collect_entries_for_mode(
         root_files = [*COMMON_ROOT_FILES, *OPEN_EXTRA_ROOT_FILES]
         tool_configs = [*OPEN_TOOL_CONFIG_FILES, *GEMINI_COMMANDS]
         pack_files = list(OPEN_PACK_FILES)
-        include_sync_tools = True
+        sync_tool_files = list(OPEN_SYNC_TOOL_FILES)
     elif mode == "student":
         mirrors = list(STUDENT_MIRRORS)
         root_files = list(COMMON_ROOT_FILES)
         tool_configs = list(STUDENT_TOOL_CONFIG_FILES)
         pack_files = list(STUDENT_PACK_FILES)
-        include_sync_tools = False
+        sync_tool_files = list(STUDENT_SYNC_TOOL_FILES)
     else:
         raise ValueError(f"不支持的打包模式：{mode}")
 
@@ -459,7 +594,6 @@ def collect_entries_for_mode(
             for mirror_rel in mirrors:
                 mirror_file_rel = f"{mirror_rel}/{skill_name}/{rel_in_skill}"
                 assert_safe_arcname(mirror_file_rel)
-                # 确认本地镜像文件也存在且非软链接且与源一致
                 mirror_abs = assert_no_symlink_chain(repo_root, mirror_file_rel)
                 mirror_bytes = read_normalized_bytes(mirror_abs, mirror_file_rel)
                 if mirror_bytes != src_bytes:
@@ -468,7 +602,7 @@ def collect_entries_for_mode(
                     )
                 entries[mirror_file_rel] = mirror_bytes
 
-    # 写入适配当前模式的 .soloos-managed.json
+    # 写入适配当前模式的 .soloos-managed.json（学员包 mirrors 明确限定为 .codebuddy/skills 与 .workbuddy/skills）
     mode_manifest = json.loads(json.dumps(managed_manifest))
     mode_manifest["mirrors"] = mirrors
     entries[f".agents/skills/{MANIFEST_FILENAME}"] = (
@@ -485,20 +619,17 @@ def collect_entries_for_mode(
     for rel in STARTER_KNOWLEDGE_CARDS:
         add_repo_file(entries, repo_root, rel)
 
-    # 4. 系统底座（模板、看板、示例参考、豆包快捷卡、扩展包、同步工具、第三方许可）
+    # 4. 系统底座（模板、看板、示例参考、豆包快捷卡、扩展包、对应模式同步工具、第三方许可）
     for rel in [
         *CORE_TEMPLATES,
         *BASE_FILES,
         *SAMPLE_REFERENCE_FILES,
         *DOUBAO_SHORTCUT_FILES,
         *pack_files,
+        *sync_tool_files,
         *THIRD_PARTY_LICENSE_FILES,
     ]:
         add_repo_file(entries, repo_root, rel)
-
-    if include_sync_tools:
-        for rel in SYNC_TOOL_FILES:
-            add_repo_file(entries, repo_root, rel)
 
     # 5. 可选：预装指定课程/场景扩展包
     if pack_name:
@@ -585,8 +716,8 @@ def main() -> None:
     repo_root = Path(args.root).resolve()
     dist_dir = Path(args.output_dir).resolve() if args.output_dir else (repo_root / "dist")
 
-    # 强制前置：防隐私误打包安全门
-    verify_profile_uninitialized(repo_root)
+    # 强制前置：UniqueKeyLoader 重复键防绕过 ＋ 全量未初始化与防隐私残留安全门
+    verify_clean_release_state(repo_root)
 
     modes = ["open", "student"] if args.mode == "both" else [args.mode]
     for mode in modes:
